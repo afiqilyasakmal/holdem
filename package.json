@@ -1,0 +1,14 @@
+{
+  "name": "holdem-kamar",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multiplayer Texas Hold'em di browser (2-6 pemain, join pakai kode 4 karakter). Siap deploy ke Vercel.",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "node tools/dev-server.js",
+    "test": "node --test tests/*.test.js"
+  }
+}

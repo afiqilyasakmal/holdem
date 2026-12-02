@@ -1,0 +1,131 @@
+// Request protocol → engine calls. Transport-agnostic (used by the Vercel function and the dev server).
+import { randomBytes, randomInt } from 'node:crypto';
+import { ROOM, PROTOCOL_VERSION } from '../gameplay/config.js';
+import * as E from '../gameplay/engine.js';
+import { store, storeKind, withRoom } from './store.js';
+import { viewFor } from './view.js';
+
+class HttpError extends Error {
+  constructor(status, msg) {
+    super(msg);
+    this.status = status;
+  }
+}
+
+const newId = () => randomBytes(6).toString('hex');
+const newToken = () => randomBytes(18).toString('base64url');
+const newCode = () =>
+  Array.from({ length: ROOM.codeLength }, () => ROOM.codeAlphabet[randomInt(ROOM.codeAlphabet.length)]).join('');
+
+export function normCode(code) {
+  const c = String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (c.length !== ROOM.codeLength) throw new HttpError(400, 'Kode meja harus 4 karakter');
+  return c;
+}
+
+const byToken = (room, token) => room.players.find((p) => p.token === token);
+
+function requireMe(room, token) {
+  if (!room) throw new HttpError(404, 'Meja tidak ditemukan atau sudah kedaluwarsa');
+  const me = byToken(room, token);
+  if (!me) throw new HttpError(401, 'Kamu tidak ada di meja ini');
+  return me;
+}
+
+/** Main entry. `body` is the parsed request; returns a JSON-able object. */
+export async function handle(body) {
+  const now = Date.now();
+  const op = body?.op;
+  try {
+    switch (op) {
+      case 'create': {
+        E.cleanName(body.name); // validate early
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const code = newCode();
+          const room = E.createRoom({
+            code,
+            now,
+            settings: {
+              startingStack: Number(body.startingStack),
+              smallBlind: Number(body.smallBlind),
+              bigBlind: Number(body.bigBlind),
+            },
+          });
+          const id = newId();
+          const token = newToken();
+          E.addPlayer(room, { id, token, name: body.name, now });
+          if (await store.createIfAbsent(code, room))
+            return { ok: true, code, token, view: viewFor(room, id, storeKind, now) };
+        }
+        throw new HttpError(503, 'Gagal membuat kode meja, coba lagi');
+      }
+
+      case 'join': {
+        const code = normCode(body.code);
+        return await withRoom(code, (room) => {
+          if (!room) throw new HttpError(404, `Meja ${code} tidak ditemukan`);
+          // re-join with an existing token (e.g. after refresh)
+          const existing = body.token && byToken(room, body.token);
+          if (existing) return { ok: true, code, token: existing.token, view: viewFor(room, existing.id, storeKind, now) };
+          const id = newId();
+          const token = newToken();
+          E.addPlayer(room, { id, token, name: body.name, now });
+          return { save: true, ok: true, code, token, view: viewFor(room, id, storeKind, now) };
+        });
+      }
+
+      case 'state': {
+        const code = normCode(body.code);
+        let room = await store.get(code);
+        let me = requireMe(room, body.token);
+        if (E.needsTick(room, now)) {
+          const out = await withRoom(code, (r) => {
+            if (!r) return { room: null };
+            const changed = E.tick(r, now);
+            return { save: changed, room: r };
+          });
+          room = out.room;
+          me = requireMe(room, body.token);
+        }
+        if (Number(body.v) === room.v && Number(body.protocol) === PROTOCOL_VERSION)
+          return { ok: true, same: true, serverNow: now };
+        return { ok: true, view: viewFor(room, me.id, storeKind, now) };
+      }
+
+      case 'start':
+      case 'act':
+      case 'leave':
+      case 'rebuy':
+      case 'away':
+      case 'kick': {
+        const code = normCode(body.code);
+        return await withRoom(code, (room) => {
+          const me = requireMe(room, body.token);
+          E.tick(room, now);
+          if (op === 'start') E.startGame(room, me.id, now);
+          if (op === 'act') E.applyAction(room, me.id, String(body.action), body.amount, now);
+          if (op === 'rebuy') E.rebuy(room, me.id, now);
+          if (op === 'away') E.setAway(room, me.id, !!body.away, now);
+          if (op === 'kick') {
+            if (room.hostId !== me.id) throw new HttpError(403, 'Hanya host yang bisa mengeluarkan pemain');
+            if (body.targetId === me.id) throw new HttpError(400, 'Tidak bisa mengeluarkan diri sendiri');
+            E.removePlayer(room, String(body.targetId), now);
+          }
+          if (op === 'leave') {
+            E.removePlayer(room, me.id, now);
+            return { save: true, deleteRoom: room.players.length === 0, ok: true, left: true };
+          }
+          return { save: true, ok: true, view: viewFor(room, me.id, storeKind, now) };
+        });
+      }
+
+      default:
+        throw new HttpError(400, 'op tidak dikenal');
+    }
+  } catch (err) {
+    if (err instanceof E.GameError) return { ok: false, status: 400, error: err.message };
+    if (err instanceof HttpError) return { ok: false, status: err.status, error: err.message };
+    console.error(err);
+    return { ok: false, status: 500, error: 'Terjadi kesalahan server' };
+  }
+}

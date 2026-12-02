@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+    <meta name="theme-color" content="#0b2a1f" />
+    <meta name="description" content="Main Texas Hold'em bareng teman di browser. Bikin meja, bagikan kode 4 karakter, langsung main." />
+    <title>Holdem Bareng</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <!-- HOME -->
+    <main id="home" class="screen">
+      <div class="home-card">
+        <div class="brand">
+          <div class="brand-cards" aria-hidden="true">
+            <span class="mini-card">A<i>♠</i></span><span class="mini-card red">K<i>♥</i></span>
+          </div>
+          <h1>Holdem <em>Bareng</em></h1>
+          <p class="tag">Texas Hold'em untuk 2–6 teman. Tanpa akun, cukup kode meja.</p>
+        </div>
+
+        <label class="field">
+          <span>Nama kamu</span>
+          <input id="name" maxlength="14" autocomplete="nickname" placeholder="mis. Afiq" />
+        </label>
+
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="join" role="tab">Gabung</button>
+          <button class="tab" data-tab="create" role="tab">Buat Meja</button>
+        </div>
+
+        <section class="tabpane" data-pane="join">
+          <label class="field">
+            <span>Kode meja</span>
+            <input id="code" class="code-input" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="K7QX" />
+          </label>
+          <button id="btn-join" class="btn primary big">Gabung ke Meja</button>
+        </section>
+
+        <section class="tabpane hidden" data-pane="create">
+          <div class="row2">
+            <label class="field">
+              <span>Chip awal</span>
+              <select id="stack">
+                <option value="500">500</option>
+                <option value="1000" selected>1.000</option>
+                <option value="2000">2.000</option>
+                <option value="5000">5.000</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Blind</span>
+              <select id="blinds">
+                <option value="5/10">5 / 10</option>
+                <option value="10/20" selected>10 / 20</option>
+                <option value="25/50">25 / 50</option>
+                <option value="50/100">50 / 100</option>
+              </select>
+            </label>
+          </div>
+          <button id="btn-create" class="btn primary big">Buat Meja Baru</button>
+        </section>
+        <p class="fine">Butuh minimal 2 pemain · maksimal 6 · No-Limit</p>
+      </div>
+    </main>
+
+    <!-- TABLE -->
+    <main id="game" class="screen hidden">
+      <header class="topbar">
+        <button id="btn-code" class="code-chip" title="Salin link undangan">
+          <small>KODE</small><b id="room-code">----</b><span class="copy-ico" aria-hidden="true">⧉</span>
+        </button>
+        <div id="hand-info" class="hand-info"></div>
+        <button id="btn-log" class="icon-btn" aria-label="Riwayat">☰</button>
+        <button id="btn-menu" class="icon-btn" aria-label="Menu">⋯</button>
+      </header>
+      <div id="store-warning" class="store-warning hidden">
+        Mode memori lokal — multiplayer di Vercel butuh Upstash Redis (lihat README).
+      </div>
+
+      <div class="table-wrap">
+        <div id="table" class="table">
+          <div class="felt">
+            <div class="felt-inner">
+              <div id="center" class="center"></div>
+            </div>
+          </div>
+          <div id="seats"></div>
+        </div>
+        <aside id="log" class="log"><h3>Riwayat</h3><ol id="log-list"></ol></aside>
+      </div>
+
+      <footer id="dock" class="dock">
+        <div id="me" class="me"></div>
+        <div id="actions" class="actions"></div>
+      </footer>
+    </main>
+
+    <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+      <div class="sheet-card" id="sheet-card"></div>
+    </div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
