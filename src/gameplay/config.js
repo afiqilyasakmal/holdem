@@ -43,3 +43,8 @@ export const CHAT = Object.freeze({
   // Kata yang disensor hanya jika berdiri sendiri (supaya "pukis" atau "tailor" aman)
   blockedWords: ['asu', 'tai', 'mmk', 'puki', 'cuki', 'jembut', 'ajg', 'anj', 'kampang'],
 });
+
+export const SPECTATORS = Object.freeze({
+  max: 10,
+  requestSeconds: 20, // berapa lama permintaan gantian menunggu jawaban
+});

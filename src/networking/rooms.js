@@ -1,6 +1,7 @@
 // Request protocol → engine calls. Transport-agnostic (used by the Vercel function and the dev server).
 import { randomBytes, randomInt } from 'node:crypto';
-import { ROOM, PROTOCOL_VERSION, CHAT } from '../gameplay/config.js';
+import { ROOM, PROTOCOL_VERSION, CHAT, GAME } from '../gameplay/config.js';
+import * as Seat from '../gameplay/seating.js';
 import { cleanChat } from './chat.js';
 import * as E from '../gameplay/engine.js';
 import { store, storeKind, withRoom } from './store.js';
@@ -24,13 +25,18 @@ export function normCode(code) {
   return c;
 }
 
-const byToken = (room, token) => room.players.find((p) => p.token === token);
+const byToken = (room, token) =>
+  token ? room.players.find((p) => p.token === token) || (room.spectators || []).find((s) => s.token === token) : null;
+const isPlayer = (room, id) => room.players.some((p) => p.id === id);
 
 function requireMe(room, token) {
   if (!room) throw new HttpError(404, 'Meja tidak ditemukan atau sudah kedaluwarsa');
   const me = byToken(room, token);
   if (!me) throw new HttpError(401, 'Kamu tidak ada di meja ini');
   return me;
+}
+function requirePlayer(room, me) {
+  if (!isPlayer(room, me.id)) throw new HttpError(403, 'Penonton tidak bisa melakukan ini');
 }
 
 /** Main entry. `body` is the parsed request; returns a JSON-able object. */
@@ -70,8 +76,11 @@ export async function handle(body) {
           if (existing) return { ok: true, code, token: existing.token, view: viewFor(room, existing.id, storeKind, now) };
           const id = newId();
           const token = newToken();
-          E.addPlayer(room, { id, token, name: body.name, now });
-          return { save: true, ok: true, code, token, view: viewFor(room, id, storeKind, now) };
+          const name = E.cleanName(body.name);
+          const spectate = !!body.spectate || room.players.length >= GAME.maxPlayers;
+          if (spectate) Seat.addSpectator(room, { id, token, name, now });
+          else E.addPlayer(room, { id, token, name, now });
+          return { save: true, ok: true, code, token, spectator: spectate, view: viewFor(room, id, storeKind, now) };
         });
       }
 
@@ -119,24 +128,46 @@ export async function handle(body) {
       case 'leave':
       case 'rebuy':
       case 'away':
-      case 'kick': {
+      case 'kick':
+      case 'request':
+      case 'cancelRequest':
+      case 'respond':
+      case 'takeover':
+      case 'queue':
+      case 'sit':
+      case 'stand': {
         const code = normCode(body.code);
         return await withRoom(code, (room) => {
           const me = requireMe(room, body.token);
           E.tick(room, now);
           if (op === 'start') E.startGame(room, me.id, now);
+          if (['act', 'rebuy', 'away', 'respond', 'stand'].includes(op)) requirePlayer(room, me);
           if (op === 'act') E.applyAction(room, me.id, String(body.action), body.amount, now);
           if (op === 'rebuy') E.rebuy(room, me.id, now);
           if (op === 'away') E.setAway(room, me.id, !!body.away, now);
           if (op === 'kick') {
             if (room.hostId !== me.id) throw new HttpError(403, 'Hanya host yang bisa mengeluarkan pemain');
             if (body.targetId === me.id) throw new HttpError(400, 'Tidak bisa mengeluarkan diri sendiri');
-            E.removePlayer(room, String(body.targetId), now);
+            const target = String(body.targetId);
+            if (isPlayer(room, target)) E.removePlayer(room, target, now);
+            else Seat.removeSpectator(room, target, now);
           }
+          if (op === 'request') Seat.request(room, me.id, String(body.targetId), String(body.mode), now);
+          if (op === 'cancelRequest') Seat.cancelRequest(room, me.id);
+          if (op === 'respond') Seat.respond(room, me.id, body.reqId, !!body.accept, now);
+          if (op === 'takeover') Seat.takeover(room, me.id, String(body.targetId), String(body.mode), now);
+          if (op === 'queue') Seat.setQueue(room, me.id, !!body.on, now);
+          if (op === 'sit') Seat.sit(room, me.id, now);
+          if (op === 'stand') Seat.stand(room, me.id, now);
           if (op === 'leave') {
-            E.removePlayer(room, me.id, now);
-            return { save: true, deleteRoom: room.players.length === 0, ok: true, left: true };
+            if (isPlayer(room, me.id)) E.removePlayer(room, me.id, now);
+            else Seat.removeSpectator(room, me.id, now);
+            const empty = room.players.length === 0 && !(room.spectators || []).length;
+            return { save: true, deleteRoom: empty, ok: true, left: true };
           }
+          // the seat id stays the same after a swap but the person (token) moves: re-resolve who "me" is
+          const meNow = byToken(room, body.token);
+          return { save: true, ok: true, view: viewFor(room, meNow.id, storeKind, now) };
           return { save: true, ok: true, view: viewFor(room, me.id, storeKind, now) };
         });
       }

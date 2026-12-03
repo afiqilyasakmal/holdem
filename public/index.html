@@ -37,6 +37,7 @@
             <input id="code" class="code-input" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="K7QX" />
           </label>
           <button id="btn-join" class="btn primary big">Gabung ke Meja</button>
+          <button id="btn-watch" class="btn ghost big">👀 Nonton aja</button>
         </section>
 
         <section class="tabpane hidden" data-pane="create">
@@ -89,12 +90,16 @@
             </div>
           </div>
           <div id="seats"></div>
+          <div id="fx"></div>
           <div id="bubbles"></div>
         </div>
         <button id="btn-chat" class="chat-fab" aria-label="Quick chat">💬</button>
+        <button id="btn-specs" class="spec-pill hidden" aria-label="Penonton">👀 0</button>
+        <button id="audio-hint" class="audio-hint hidden">🔈 Ketuk untuk nyalakan suara</button>
         <aside id="log" class="log"><h3>Riwayat</h3><ol id="log-list"></ol></aside>
       </div>
 
+      <div id="req-prompt" class="req-prompt hidden"></div>
       <footer id="dock" class="dock">
         <div id="me" class="me"></div>
         <div id="actions" class="actions"></div>

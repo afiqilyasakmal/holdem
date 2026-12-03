@@ -2,6 +2,8 @@
 import { PROTOCOL_VERSION } from '../gameplay/config.js';
 import { legalActions, isHandOver } from '../gameplay/engine.js';
 import { bestHand, describeHand } from '../gameplay/cards.js';
+import { activeRequests } from '../gameplay/seating.js';
+import { GAME, SPECTATORS } from '../gameplay/config.js';
 
 export function viewFor(room, meId, storeKind, now) {
   const h = room.hand;
@@ -72,6 +74,23 @@ export function viewFor(room, meId, storeKind, now) {
     actions: legalActions(room, meId),
     canStart: room.phase === 'lobby' && room.hostId === meId,
     canRebuy: !!me && me.chips === 0 && !(myPs && !myPs.folded && !over),
+    role: me ? 'player' : 'spectator',
+    freeSeats: GAME.maxPlayers - room.players.length,
+    spectators: (room.spectators || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      queuePos: (room.queue || []).indexOf(s.id) + 1, // 0 = not queued
+      savedChips: s.savedChips,
+      isHost: room.hostId === s.id,
+    })),
+    requests: activeRequests(room, now).map((r) => ({
+      id: r.id,
+      from: r.from,
+      to: r.to,
+      mode: r.mode,
+      accepted: r.accepted,
+      expiresAt: r.at + SPECTATORS.requestSeconds * 1000,
+    })),
     log: room.log.slice(-12),
     events: (room.events || []).slice(-20),
   };

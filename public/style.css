@@ -136,7 +136,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
   box-shadow: 0 3px 8px #0007, inset 0 0 0 1px #0000001a;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   font-family: var(--display); font-weight: 700; line-height: 1; user-select: none;
-  animation: deal .28s ease-out both;
 }
 .card .r { font-size: calc(var(--w, var(--card-w)) * .46); letter-spacing: -.04em; }
 .card .s { font-size: calc(var(--w, var(--card-w)) * .42); margin-top: 2%; }
@@ -342,3 +341,78 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .sound-grid button span { font-size: 28px; line-height: 1; }
 .sound-grid button:active { background: #1a4a37; transform: scale(.96); }
 @media (min-width: 700px) { .sound-grid { grid-template-columns: repeat(4, 1fr); } }
+
+/* ------------------------------------------------------------ spectators */
+.spec-pill {
+  position: absolute; top: 4px; left: 10px; z-index: 15; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid #ffffff24; background: #0c231ae6; font-weight: 700; font-size: 13px;
+}
+.req-tag {
+  position: absolute; top: calc(var(--seat-card-w) * 1.4 - 30px); left: -6px; z-index: 4; padding: 3px 8px; border-radius: 999px;
+  background: #f3d999; color: #2a1a05; font-size: 11px; font-weight: 800; white-space: nowrap; box-shadow: 0 4px 12px #0008;
+  animation: req-wiggle 1.6s ease-in-out infinite;
+}
+.req-tag.ok { background: #7fd1a6; animation: none; }
+@keyframes req-wiggle { 0%, 100% { rotate: 0deg; } 10% { rotate: -6deg; } 20% { rotate: 6deg; } 30% { rotate: 0deg; } }
+.req-prompt {
+  margin: 0 10px 6px; padding: 12px; border-radius: 16px; background: #f3efe4; color: #13231b; display: flex; flex-direction: column; gap: 8px;
+  box-shadow: 0 10px 30px #000a; border: 2px solid var(--gold); animation: bubble-in .2s ease-out both;
+}
+.req-prompt b { font-size: 15px; }
+.req-prompt .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.req-prompt .btn.ghost { border-color: #13231b44; color: #13231b; }
+.req-prompt .sub { font-size: 12.5px; color: #3c4a42; }
+.bubble.spec { left: 50%; top: 2px; transform: translate(-50%, 0); background: #e8eef9; }
+.bubble.spec::after { display: none; }
+.bubble.spec.emoji { font-size: 34px; background: transparent; }
+.mode-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #04100b; padding: 4px; border-radius: 12px; }
+.mode-toggle button { border: 0; background: transparent; color: var(--muted); padding: 9px 6px; border-radius: 9px; font-weight: 700; font-size: 13px; line-height: 1.2; }
+.mode-toggle button.active { background: #1a4a37; color: var(--ink); }
+.spec-row .tag { font-size: 12px; color: var(--muted); }
+.watch-meta { line-height: 1.3; }
+.watch-meta b { display: block; font-size: 15px; }
+.watch-meta span { font-size: 12.5px; color: var(--muted); }
+.seat.me .req-tag { top: -24px; left: 50%; transform: translateX(-50%); }
+
+.audio-hint {
+  position: absolute; top: 4px; right: 10px; z-index: 16; padding: 7px 12px; border-radius: 999px; border: 0;
+  background: var(--gold); color: #2a1a05; font-weight: 800; font-size: 13px; box-shadow: 0 6px 18px #0009;
+  animation: req-wiggle 2.4s ease-in-out infinite;
+}
+@media (min-width: 900px) { .audio-hint { right: 270px; } }
+
+/* ------------------------------------------------------------ animations */
+#fx { position: absolute; inset: 0; pointer-events: none; z-index: 11; overflow: visible; }
+#fx > * { position: absolute; left: 0; top: 0; will-change: transform, opacity; }
+.fx-chip {
+  width: 16px; height: 16px; border-radius: 50%; background: var(--gold);
+  box-shadow: inset 0 0 0 3px #b8862a, inset 0 0 0 5px var(--gold-soft), 0 2px 4px #0008;
+}
+.fx-card {
+  width: var(--seat-card-w); aspect-ratio: 5 / 7; border-radius: 4px;
+  background: repeating-linear-gradient(45deg, #8e2b22 0 4px, #a8382d 4px 8px);
+  box-shadow: 0 3px 8px #0007, inset 0 0 0 2px #fbf6ea, inset 0 0 0 4px #8e2b22;
+}
+.fx-card.big { width: clamp(40px, 8vmin, 60px); border-radius: 6px; }
+.fx-confetti { width: 7px; height: 11px; border-radius: 2px; }
+.fx-banner {
+  left: 50% !important; top: 66% !important; padding: 10px 22px; border-radius: 14px; white-space: nowrap;
+  font: 800 clamp(22px, 5vmin, 40px) var(--display); letter-spacing: .04em; color: #2a1a05;
+  background: linear-gradient(180deg, #ffe08a, #e4a83a); box-shadow: 0 12px 40px #000b, 0 0 0 3px #fff6 inset; z-index: 20;
+}
+.card.arrive { animation: card-arrive .22s ease-out var(--d, 0s) both; }
+@keyframes card-arrive { from { opacity: 0; scale: .5; } to { opacity: 1; scale: 1; } }
+.card.flip { animation: card-flip .5s ease-in-out var(--d, 0s) both; }
+.card.flip::before {
+  content: ''; position: absolute; inset: 0; border-radius: inherit;
+  background: repeating-linear-gradient(45deg, #8e2b22 0 4px, #a8382d 4px 8px);
+  box-shadow: inset 0 0 0 2px #fbf6ea, inset 0 0 0 4px #8e2b22;
+  animation: card-back .5s linear var(--d, 0s) both;
+}
+@keyframes card-flip { 0% { scale: 1 1; } 50% { scale: 0 1; } 100% { scale: 1 1; } }
+@keyframes card-back { 0%, 49.9% { opacity: 1; } 50%, 100% { opacity: 0; } }
+.seat.winner .plate { animation: win-glow 1.2s ease-in-out 2; }
+@keyframes win-glow { 50% { box-shadow: 0 0 0 3px #f3d999, 0 0 40px #e4b75a; } }
+@media (prefers-reduced-motion: reduce) {
+  .card.arrive, .card.flip, .card.flip::before, .seat.winner .plate { animation: none !important; }
+}

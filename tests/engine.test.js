@@ -278,4 +278,8 @@ test('event stream covers a full hand in order', () => {
   );
   assert.deepEqual(r.events.slice(-2).map((e) => e.type), ['showdown', 'win']);
   assert.ok(r.events.every((e, i, a) => i === 0 || e.seq > a[i - 1].seq));
+  const collect = r.events.find((e) => e.type === 'collect');
+  assert.deepEqual(Object.values(collect.bets), [20, 20], 'collect carries each bet');
+  const win = r.events.at(-1);
+  assert.equal(Object.values(win.payouts).reduce((a, b) => a + b), 40, 'win carries payouts');
 });

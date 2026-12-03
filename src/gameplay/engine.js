@@ -4,10 +4,9 @@
 import { GAME } from './config.js';
 import { newDeck, shuffle, bestHand, compareScores, describeHand } from './cards.js';
 
-export class GameError extends Error {}
-const fail = (msg) => {
-  throw new GameError(msg);
-};
+import { GameError, fail, emit, log } from './events.js';
+import * as Seat from './seating.js';
+export { GameError, emit };
 
 // ---------------------------------------------------------------- room setup
 
@@ -54,8 +53,7 @@ export function cleanName(name) {
 export function addPlayer(room, { id, token, name, now }) {
   if (room.players.length >= GAME.maxPlayers) fail('Meja penuh (maks 6 pemain)');
   const clean = cleanName(name);
-  if (room.players.some((p) => p.name.toLowerCase() === clean.toLowerCase()))
-    fail('Nama sudah dipakai di meja ini');
+  if (Seat.nameTaken(room, clean)) fail('Nama sudah dipakai di meja ini');
   const taken = new Set(room.players.map((p) => p.seat));
   let seat = 0;
   while (taken.has(seat)) seat++;
@@ -93,8 +91,10 @@ export function removePlayer(room, playerId, now) {
   room.players = room.players.filter((x) => x.id !== playerId);
   log(room, now, `${p.name} keluar`);
   emit(room, 'leave', { id: playerId });
-  if (room.hostId === playerId) room.hostId = room.players[0]?.id ?? null;
+  room.requests = (room.requests || []).filter((r) => r.to !== playerId);
+  if (room.hostId === playerId) room.hostId = room.players[0]?.id ?? room.spectators?.[0]?.id ?? null;
   if (h && !isHandOver(h)) advance(room, now);
+  Seat.fillSeats(room, now);
   if (room.players.length < GAME.minPlayers && !(h && !isHandOver(h))) {
     room.phase = 'lobby';
     room.hand = null;
@@ -152,6 +152,7 @@ function nextBySeat(players, fromSeat, pred) {
 }
 
 export function startHand(room, now, rng) {
+  Seat.beforeHand(room, now);
   const eligible = seatsOrder(room).filter((p) => p.chips > 0 && !p.away);
   if (eligible.length < GAME.minPlayers) {
     room.phase = 'lobby';
@@ -343,7 +344,8 @@ function advance(room, now) {
     return;
   }
   // betting round complete
-  if (Object.values(h.ps).some((x) => x.bet > 0)) emit(room, 'collect');
+  const bets = Object.fromEntries(Object.entries(h.ps).filter(([, x]) => x.bet > 0).map(([id, x]) => [id, x.bet]));
+  if (Object.keys(bets).length) emit(room, 'collect', { bets });
   for (const id of Object.keys(h.ps)) h.ps[id].bet = 0;
   h.currentBet = 0;
   h.minRaise = room.settings.bigBlind;
@@ -450,7 +452,9 @@ function finishHand(room, now, showdown) {
   }
 
   if (showdown) emit(room, 'showdown');
-  emit(room, 'win', { winners: [...new Set(results.flatMap((r) => r.winners))], showdown });
+  const payouts = {};
+  for (const r of results) for (const [id, amt] of Object.entries(r.payouts)) payouts[id] = (payouts[id] || 0) + amt;
+  emit(room, 'win', { winners: Object.keys(payouts), payouts, showdown });
   h.street = showdown ? 'showdown' : 'done';
   h.toAct = null;
   h.deadline = null;
@@ -473,8 +477,9 @@ function finishHand(room, now, showdown) {
 
 /** Lazy timers: called on every request. Returns true if state changed. */
 export function tick(room, now, rng) {
+  const pruned = Seat.prune(room, now);
   const h = room.hand;
-  if (room.phase !== 'playing') return false;
+  if (room.phase !== 'playing') return pruned;
   if (!h) {
     startHand(room, now, rng);
     return true;
@@ -484,7 +489,7 @@ export function tick(room, now, rng) {
       startHand(room, now, rng);
       return true;
     }
-    return false;
+    return pruned;
   }
   if (h.toAct && h.deadline && now >= h.deadline) {
     const id = h.toAct;
@@ -496,7 +501,7 @@ export function tick(room, now, rng) {
     p.away = true;
     return true;
   }
-  return false;
+  return pruned;
 }
 
 /** Deadline the server needs to wake up for (used by store to know if a tick is due). */
@@ -506,18 +511,6 @@ export function needsTick(room, now) {
   if (!h) return true;
   if (isHandOver(h)) return !!room.nextHandAt && now >= room.nextHandAt;
   return !!h.deadline && now >= h.deadline;
-}
-
-/** Structured events for client sound/animation (ring buffer, monotonically increasing seq). */
-export function emit(room, type, data = {}) {
-  room.seq = (room.seq || 0) + 1;
-  (room.events ||= []).push({ seq: room.seq, type, ...data });
-  if (room.events.length > 40) room.events.splice(0, room.events.length - 40);
-}
-
-function log(room, now, msg) {
-  room.log.push({ t: now, m: msg });
-  if (room.log.length > GAME.logSize) room.log.splice(0, room.log.length - GAME.logSize);
 }
 
 export { isHandOver };

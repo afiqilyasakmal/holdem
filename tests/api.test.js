@@ -70,8 +70,8 @@ test('table is full at 6 players; leave deletes empty room', async () => {
   const a = await handle({ op: 'create', name: 'P1' });
   for (let i = 2; i <= 6; i++) assert.ok((await handle({ op: 'join', code: a.code, name: 'P' + i })).ok);
   const seventh = await handle({ op: 'join', code: a.code, name: 'P7' });
-  assert.equal(seventh.ok, false);
-  assert.match(seventh.error, /penuh/);
+  assert.equal(seventh.ok, true);
+  assert.equal(seventh.spectator, true, '7th person becomes a spectator');
 
   const solo = await handle({ op: 'create', name: 'Solo' });
   const startSolo = await handle({ op: 'start', code: solo.code, token: solo.token });

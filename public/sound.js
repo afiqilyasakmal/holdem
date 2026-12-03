@@ -3,14 +3,35 @@
 
 const VOLUME = 1.0;
 const MUTE_KEY = 'holdem.muted';
+const FORCE_KEY = 'holdem.forceSound';
 
 let ctx = null;
 let master = null;
 let noiseBuf = null;
 let muted = false;
+let forceSound = true; // iPhone: play even when the ring/silent switch is on silent
+let primed = false;
 try {
   muted = localStorage.getItem(MUTE_KEY) === '1';
+  forceSound = localStorage.getItem(FORCE_KEY) !== '0';
 } catch {}
+
+/** iOS 16.4+: 'playback' ignores the silent switch (like a music app); 'ambient' mixes with other music. */
+function applySession() {
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = forceSound ? 'playback' : 'ambient';
+  } catch {}
+}
+applySession();
+export const canForceSound = () => !!navigator.audioSession;
+export const isForceSound = () => forceSound;
+export function setForceSound(on) {
+  forceSound = !!on;
+  try {
+    localStorage.setItem(FORCE_KEY, forceSound ? '1' : '0');
+  } catch {}
+  applySession();
+}
 
 function attach(c, destination) {
   ctx = c;
@@ -24,14 +45,34 @@ function attach(c, destination) {
   noiseBuf = null;
 }
 
-/** Must run inside a user gesture at least once (browser autoplay rules, esp. iOS). */
+/**
+ * Must run inside a user gesture (browser autoplay rules). iOS Safari only counts touchend/click,
+ * can leave the context 'interrupted' after a call/lock screen, and needs a sound started inside the gesture.
+ */
 export function unlock() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
-  if (!ctx) attach(new AC());
-  if (ctx.state === 'suspended') ctx.resume();
+  applySession();
+  try {
+    if (!ctx) attach(new AC());
+    if (ctx.state !== 'running') ctx.resume?.().catch(() => {});
+    if (!primed || ctx.state !== 'running') {
+      const b = ctx.createBuffer(1, 1, 22050); // 1 silent sample, started inside the gesture
+      const src = ctx.createBufferSource();
+      src.buffer = b;
+      src.connect(ctx.destination);
+      src.start(0);
+      primed = ctx.state === 'running';
+    }
+  } catch {}
 }
-for (const ev of ['pointerdown', 'touchend', 'keydown']) window.addEventListener(ev, unlock, { passive: true });
+for (const ev of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'click', 'keydown'])
+  window.addEventListener(ev, unlock, { passive: true, capture: true });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && ctx && ctx.state !== 'running') ctx.resume?.().catch(() => {});
+});
+/** true once audio can actually be heard (unlocked by a tap and not interrupted) */
+export const audioReady = () => !!ctx && ctx.state === 'running';
 
 export const isMuted = () => muted;
 export function setMuted(m) {

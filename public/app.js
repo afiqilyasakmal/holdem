@@ -1,5 +1,6 @@
 // Holdem Yuk! — browser client. Owns no game state: renders the server's per-player view.
-import { play, isMuted, setMuted, playBoard, preload } from './sound.js';
+import * as FX from './fx.js';
+import { play, isMuted, setMuted, playBoard, preload, audioReady, unlock, canForceSound, isForceSound, setForceSound } from './sound.js';
 const PROTOCOL = 1;
 const POLL_MS = 1200;
 const POLL_HIDDEN_MS = 4000;
@@ -26,6 +27,28 @@ let lastTickSec = 0;
 let seatSlot = {}; // playerId -> table slot (pos-N), for chat bubbles
 let chatMuted = load('holdem.chatMuted') === true;
 let chatCoolUntil = 0;
+let boardReveal = { no: null, times: {} }; // board index -> ms timestamp when its flip starts
+let dealTimes = { no: null, map: {} }; // playerId -> [ms, ms] when each hole card lands
+// While the board is still being turned over, hold back anything that gives the result away
+let resultGate = { no: null, showAt: 0, winAt: 0, payouts: {} };
+function gateFor(v) {
+  const h = v.hand;
+  const now = Date.now();
+  const g = h && resultGate.no === h.no ? resultGate : null;
+  const flipsPending = h && boardReveal.no === h.no && Object.values(boardReveal.times).some((t) => t + 450 > now);
+  return {
+    hideCards: !!g && now < g.showAt, // opponents' hole cards still face down
+    hideResult: !!g && now < g.winAt, // winners, banner, +chips, rebuy
+    flipsPending: !!flipsPending,
+    payouts: g && now < g.winAt ? g.payouts : {},
+  };
+}
+function rerenderAt(ms) {
+  const d = ms - Date.now();
+  if (d > 0) setTimeout(() => { actionsKey = ''; render(); }, d + 30);
+}
+let swapMode = 'continue'; // spectator's choice: 'continue' (lanjutin chip) | 'fresh' (mulai dari awal)
+const nameOf = (v, id) => v.players.find((p) => p.id === id)?.name || v.spectators?.find((s) => s.id === id)?.name || '?';
 
 const CHAT_PRESETS = [
   ['😏 Gertak', ['All-in nih, berani?', 'Kartu gue bagus banget, sumpah', 'Mending fold aja deh', 'Udah, ngalah aja', 'Yakin mau call?', 'Tinggal nunggu satu kartu lagi…']],
@@ -118,17 +141,20 @@ $('#btn-create').addEventListener('click', async (e) => {
   enterRoom(r);
 });
 
-$('#btn-join').addEventListener('click', async (e) => {
+async function joinRoom(btn, spectate) {
   const name = getName();
   if (!name) return;
   const code = $('#code').value.trim();
   if (code.length !== 4) return toast('Kode meja 4 karakter', true);
-  e.target.disabled = true;
-  const r = await api({ op: 'join', code, name });
-  e.target.disabled = false;
+  btn.disabled = true;
+  const r = await api({ op: 'join', code, name, spectate });
+  btn.disabled = false;
   if (!r.ok) return toast(r.error, true);
   enterRoom(r);
-});
+  if (r.spectator && !spectate) toast('Meja penuh — kamu masuk sebagai penonton 👀');
+}
+$('#btn-join').addEventListener('click', (e) => joinRoom(e.currentTarget, false));
+$('#btn-watch').addEventListener('click', (e) => joinRoom(e.currentTarget, true));
 
 function enterRoom(r) {
   lastSeq = null;
@@ -192,12 +218,19 @@ async function send(op, extra = {}) {
 }
 
 // ------------------------------------------------------------------ render
-function cardHTML(c, cls = '') {
-  if (!c) return `<div class="card back ${cls}"></div>`;
+/** anim: { cls, startMs } → CSS animation that starts at an absolute time (survives re-renders mid-animation) */
+function animAttr(startMs, keepMs) {
+  if (!startMs || !FX.enabled()) return null;
+  const d = startMs - Date.now();
+  if (d < -keepMs) return null;
+  return `style="--d:${(d / 1000).toFixed(3)}s"`;
+}
+function cardHTML(c, cls = '', style = '') {
+  if (!c) return `<div class="card back ${cls}" ${style}></div>`;
   const r = c[0] === 'T' ? '10' : c[0];
   const s = c[1];
   const red = s === 'h' || s === 'd' ? ' red' : '';
-  return `<div class="card${red} ${cls}" data-c="${c}"><span class="r">${r}</span><span class="s">${SUIT[s]}</span></div>`;
+  return `<div class="card${red} ${cls}" data-c="${c}" ${style}><span class="r">${r}</span><span class="s">${SUIT[s]}</span></div>`;
 }
 
 function applyView(v) {
@@ -210,8 +243,11 @@ function applyView(v) {
   view = v;
   clockOffset = v.serverNow - Date.now();
   if (prev && prev.hand?.no !== v.hand?.no) raiseOpen = false;
+  if (prev && prev.code === v.code && prev.role !== v.role)
+    toast(v.role === 'player' ? '🪑 Kamu sekarang main!' : '👀 Kamu sekarang menonton');
+  const plan = planEvents(v); // schedules card flips/deals so the render below already knows them
   render();
-  const soundTime = playEvents(v);
+  const soundTime = runPlan(plan, v);
   // my turn alert
   const myTurn = v.hand?.toAct === v.meId;
   const key = `${v.hand?.no}-${v.hand?.street}-${v.hand?.currentBet}`;
@@ -227,16 +263,17 @@ function applyView(v) {
 const ACTION_SOUND = { Fold: 'fold', Check: 'check', Call: 'call', Bet: 'bet', Raise: 'bet', 'All-in': 'allIn' };
 const EVENT_GAP = { hand: 1.2, street: 0.5, showdown: 0.5, allIn: 0.7, win: 0.4 };
 
-/** Play sounds for server events we haven't heard yet, spaced out in order. Returns total delay used. */
-function playEvents(v) {
+/** Work out which server events are new and when each one fires (seconds from now). */
+function planEvents(v) {
   const evs = v.events || [];
   const maxSeq = evs.length ? evs[evs.length - 1].seq : 0;
   if (lastSeq === null || document.hidden || maxSeq < lastSeq) {
     lastSeq = maxSeq; // first load / background tab / new room: don't replay history
-    return 0;
+    return { items: [], total: 0 };
   }
   const fresh = evs.filter((e) => e.seq > lastSeq).slice(-8);
   lastSeq = maxSeq;
+  const items = [];
   let at = 0;
   for (const e of fresh) {
     let name = null;
@@ -245,41 +282,161 @@ function playEvents(v) {
       case 'act': name = ACTION_SOUND[e.action]; if (name === 'allIn') gap = EVENT_GAP.allIn; break;
       case 'hand': name = 'deal'; gap = EVENT_GAP.hand; break;
       case 'street': name = e.street === 'flop' ? 'flop' : 'flip'; gap = EVENT_GAP.street; break;
-      case 'collect': name = 'collect'; break;
+      case 'collect': name = 'collect'; gap = 0.45; break;
       case 'showdown': name = 'showdown'; gap = EVENT_GAP.showdown; break;
       case 'win': name = e.winners?.includes(v.meId) ? 'win' : 'otherWins'; gap = EVENT_GAP.win; break;
       case 'timeout': name = 'timeout'; break;
       case 'join': name = e.id === v.meId ? null : 'join'; break;
       case 'leave': name = 'leave'; break;
       case 'rebuy': name = 'rebuy'; break;
+      case 'request':
+        if (e.to === v.meId) {
+          name = 'yourTurn';
+          if (navigator.userActivation?.hasBeenActive) try { navigator.vibrate?.([80, 60, 80]); } catch {}
+        }
+        break;
+      case 'accepted': name = e.from === v.meId || e.to === v.meId ? 'start' : null; break;
+      case 'declined': name = e.from === v.meId ? 'error' : null; break;
+      case 'swap': name = 'start'; break;
+      case 'sit': name = 'join'; break;
       case 'start': name = 'start'; break;
       case 'chat':
-        if (!chatMuted) {
-          if (e.sound) {
-            const sb = boardById(e.text);
-            if (!sb) continue; // sound not installed on this device
-            showBubble({ ...e, text: `${sb.emoji} ${sb.label}` });
-            playBoard(sb, board.maxSeconds);
-          } else {
-            showBubble(e);
-            play('pop');
-          }
-        }
+        items.push({ e, at: 0, name: null });
         continue;
     }
-    if (name) {
-      play(name, at);
-      at += gap;
+    items.push({ e, at, name });
+    if (FX.enabled()) scheduleCards(e, v, at);
+    if (name) at += gap;
+  }
+  return { items, total: at };
+}
+
+/** Timestamps for dealt hole cards and board flips, read by the renderers. */
+function scheduleCards(e, v, at) {
+  const base = Date.now() + at * 1000;
+  const h = v.hand;
+  if (e.type === 'hand' && h) {
+    boardReveal = { no: e.no, times: {} };
+    const inHand = v.players.filter((p) => p.inHand).sort((a, b) => ((a.seat - h.button + 5) % 6) - ((b.seat - h.button + 5) % 6));
+    const n = inHand.length;
+    const map = {};
+    inHand.forEach((p, i) => (map[p.id] = [base + 700 + i * 110, base + 700 + (n + i) * 110]));
+    dealTimes = { no: e.no, map };
+  }
+  if (e.type === 'street' && h) {
+    if (boardReveal.no !== h.no) boardReveal = { no: h.no, times: {} };
+    const idx = { flop: [0, 1, 2], turn: [3], river: [4] }[e.street] || [];
+    idx.forEach((k, i) => (boardReveal.times[k] = base + i * 150));
+    rerenderAt(base + idx.length * 150 + 500); // hand name etc. once the cards are face up
+  }
+  if (e.type === 'showdown' && h) {
+    if (resultGate.no !== h.no) resultGate = { no: h.no, showAt: 0, winAt: 0, payouts: {} };
+    resultGate.showAt = base;
+    rerenderAt(base);
+  }
+  if (e.type === 'win' && h) {
+    if (resultGate.no !== h.no) resultGate = { no: h.no, showAt: base, winAt: 0, payouts: {} };
+    resultGate.winAt = base;
+    resultGate.payouts = e.payouts || {};
+    rerenderAt(base);
+  }
+}
+
+/** Play sounds and animations for the planned events. Returns total delay used (s). */
+function runPlan(plan, v) {
+  for (const { e, at, name } of plan.items) {
+    if (e.type === 'chat') {
+      if (chatMuted) continue;
+      if (e.sound) {
+        const sb = boardById(e.text);
+        if (!sb) continue; // sound not installed on this device
+        showBubble({ ...e, text: `${sb.emoji} ${sb.label}` });
+        playBoard(sb, board.maxSeconds);
+      } else {
+        showBubble(e);
+        play('pop');
+      }
+      continue;
+    }
+    if (name) play(name, at);
+    if (FX.enabled()) setTimeout(() => runFx(e), at * 1000);
+  }
+  return plan.total;
+}
+
+const chipCount = (amount) => Math.max(1, Math.min(5, Math.round(Math.log2(Math.max(1, amount / (view?.settings.bigBlind || 20))) + 1)));
+
+function runFx(e) {
+  const v = view;
+  if (!v || document.hidden) return;
+  const slot = (id) => seatSlot[id];
+  if (e.type === 'act') {
+    const off = slot(e.id);
+    if (off === undefined) return;
+    if (e.action === 'Fold') {
+      const from = FX.cardsPoint(off, e.id === v.meId);
+      const to = FX.potPoint();
+      FX.card(from, to, 0, { dur: 380, fade: true });
+      FX.card(from, to, 70, { dur: 380, fade: true });
+    } else if (['Call', 'Bet', 'Raise', 'All-in'].includes(e.action)) {
+      const n = { Call: 2, Bet: 3, Raise: 3, 'All-in': 6 }[e.action];
+      FX.chips(FX.seatPoint(off), FX.betPoint(off), n);
     }
   }
-  return at;
+  if (e.type === 'collect') {
+    const pot = FX.potPoint();
+    Object.entries(e.bets || {}).forEach(([id, amt], i) => {
+      const off = slot(id);
+      if (off !== undefined) FX.chips(FX.betPoint(off), pot, chipCount(amt), i * 40, 420);
+    });
+  }
+  if (e.type === 'hand') {
+    const center = FX.potPoint();
+    for (const [id, times] of Object.entries(dealTimes.map)) {
+      const off = slot(id);
+      if (off === undefined) continue;
+      const to = FX.cardsPoint(off, id === v.meId);
+      for (const t of times) FX.card(center, to, t - 260 - Date.now(), { dur: 260, small: id !== v.meId });
+    }
+  }
+  if (e.type === 'win') {
+    const pot = FX.potPoint();
+    const payouts = e.payouts || {};
+    const total = Object.values(payouts).reduce((a, b) => a + b, 0);
+    const tableChips = v.players.reduce((s, p) => s + p.chips, 0);
+    for (const [id, amt] of Object.entries(payouts)) {
+      const off = slot(id);
+      if (off === undefined) continue;
+      const at = FX.seatPoint(off);
+      FX.chips(pot, at, Math.min(6, chipCount(amt) + 1), 0, 560);
+      const p = v.players.find((x) => x.id === id);
+      if (p) {
+        FX.roll(`.seat.pos-${off} .pchips`, p.chips - amt, p.chips, fmt, 120);
+        if (id === v.meId) FX.roll('#me .c', p.chips - amt, p.chips, (n) => `${fmt(n)} chip`, 120);
+      }
+      FX.confetti(at, id === v.meId ? 20 : 12, 450);
+    }
+    if (total > 0 && total >= tableChips * 0.5) FX.banner(`BIG POT! ${fmt(total)}`, 300);
+  }
 }
 
 // ------------------------------------------------------------------ quick chat
 function showBubble(e) {
   const off = seatSlot[e.id];
-  if (off === undefined) return;
   const layer = $('#bubbles');
+  if (off === undefined) {
+    // spectator: bubble at the top of the table with their name
+    const sp = view?.spectators?.find((x) => x.id === e.id);
+    if (!sp) return;
+    layer.querySelector('.bubble.spec')?.remove();
+    const b = document.createElement('div');
+    b.className = `bubble spec${e.emoji ? ' emoji' : ''}`;
+    b.textContent = e.emoji ? `👀 ${sp.name} ${e.text}` : `👀 ${sp.name}: ${e.text}`;
+    if (e.emoji) b.style.fontSize = '22px';
+    layer.appendChild(b);
+    setTimeout(() => b.remove(), 3600);
+    return;
+  }
   layer.querySelector(`[data-id="${e.id}"]`)?.remove();
   const b = document.createElement('div');
   const side = off === 1 || off === 2 ? ' side-l' : off === 4 || off === 5 ? ' side-r' : '';
@@ -365,6 +522,11 @@ function render() {
         ? `Hand #${h.no} · ${streetName[h.street]} · Blind ${fmt(v.settings.smallBlind)}/${fmt(v.settings.bigBlind)}`
         : '';
 
+  const pill = $('#btn-specs');
+  const nSpec = v.spectators?.length || 0;
+  pill.classList.toggle('hidden', nSpec === 0);
+  pill.textContent = `👀 ${nSpec} penonton`;
+  if (v.role === 'spectator') $('#hand-info').textContent = '👀 Menonton · ' + $('#hand-info').textContent;
   renderSeats(v);
   renderCenter(v);
   renderDock(v);
@@ -375,7 +537,8 @@ function renderSeats(v) {
   const me = v.players.find((p) => p.id === v.meId);
   const mySeat = me ? me.seat : 0;
   const h = v.hand;
-  const over = h && (h.street === 'showdown' || h.street === 'done');
+  const g = gateFor(v);
+  const over = h && (h.street === 'showdown' || h.street === 'done') && !g.hideResult;
   const winners = new Set();
   const won = {};
   if (over && h.result) for (const pot of h.result.pots) for (const id of pot.winners) {
@@ -398,30 +561,38 @@ function renderSeats(v) {
     const cls = ['seat', `pos-${off}`, acting && 'acting', p.folded && 'folded', p.away && 'away', winners.has(p.id) && 'winner', p.id === v.meId && 'me'].filter(Boolean).join(' ');
     let cards = '';
     if (p.inHand && p.hasCards) {
-      const show = p.cards || [null, null];
+      const show = (g.hideCards && p.id !== v.meId ? null : p.cards) || [null, null];
       const best = over && h.result?.hands?.[p.id]?.cards || [];
-      cards = show.map((c) => cardHTML(c, c && over && best.length ? (best.includes(c) ? 'hi' : 'dim') : '')).join('');
+      const dt = dealTimes.no === h?.no ? dealTimes.map[p.id] : null;
+      cards = show
+        .map((c, k) => {
+          const st = dt ? animAttr(dt[k], 300) : null;
+          return cardHTML(c, `${c && over && best.length ? (best.includes(c) ? 'hi' : 'dim') : ''}${st ? ' arrive' : ''}`, st || '');
+        })
+        .join('');
     }
     let badge = '';
     if (winners.has(p.id)) badge = `<div class="badge win">+${fmt(won[p.id])}</div>`;
     if (over && h.result?.showdown && h.result.hands[p.id]) badge += `<div class="badge hand" title="${esc(h.result.hands[p.id].desc || '')}">${esc(h.result.hands[p.id].name)}</div>`;
     else if (!winners.has(p.id)) {
       if (p.away) badge = `<div class="badge">Away</div>`;
-      else if (h && !p.inHand && v.phase === 'playing') badge = `<div class="badge">${p.chips > 0 ? 'Menunggu' : 'Bangkrut'}</div>`;
+      else if (h && !p.inHand && v.phase === 'playing' && !g.hideResult) badge = `<div class="badge">${p.chips > 0 ? 'Menunggu' : 'Bangkrut'}</div>`;
       else if (p.last) badge = `<div class="badge">${esc(p.last)}</div>`;
     }
+    const rq = (v.requests || []).find((r) => r.to === p.id);
+    const reqTag = rq ? `<div class="req-tag${rq.accepted ? ' ok' : ''}">${rq.accepted ? '🔁' : '🙋'} ${esc(nameOf(v, rq.from))}</div>` : '';
     const color = AV_COLORS[p.seat % AV_COLORS.length];
     const ring = acting ? `<svg viewBox="0 0 36 36"><circle class="timer-ring" cx="18" cy="18" r="16.5" pathLength="100" stroke-dasharray="100" stroke-dashoffset="0"/></svg>` : '';
     html += `<div class="${cls}">
       <div class="cards-row">${cards}</div>
       <div class="plate">
         <div class="avatar" style="--av:${color}">${esc(p.name[0].toUpperCase())}${ring}</div>
-        <div class="pinfo"><div class="pname${p.name.length > 11 ? ' long' : ''}" title="${esc(p.name)}">${esc(p.name)}${p.isHost ? '<span class="host-tag">★</span>' : ''}</div><div class="pchips">${fmt(p.chips)}</div></div>
+        <div class="pinfo"><div class="pname${p.name.length > 11 ? ' long' : ''}" title="${esc(p.name)}">${esc(p.name)}${p.isHost ? '<span class="host-tag">★</span>' : ''}</div><div class="pchips">${fmt(p.chips - (g.payouts[p.id] || 0))}</div></div>
       </div>
-      ${badge}
+      ${badge}${reqTag}
       ${h && h.button === p.seat && v.phase === 'playing' ? '<div class="dealer">D</div>' : ''}
     </div>`;
-    if (p.bet > 0 && !over) html += `<div class="bet pos-${off}"><span class="chip-ico"></span>${fmt(p.bet)}</div>`;
+    if (p.bet > 0 && !(h && (h.street === 'showdown' || h.street === 'done'))) html += `<div class="bet pos-${off}"><span class="chip-ico"></span>${fmt(p.bet)}</div>`;
   }
   $('#seats').innerHTML = html;
   updateTimer();
@@ -448,11 +619,17 @@ function renderCenter(v) {
     el.innerHTML = '';
     return;
   }
-  const over = h.street === 'showdown' || h.street === 'done';
+  const g = gateFor(v);
+  const over = (h.street === 'showdown' || h.street === 'done') && !g.hideResult;
   const best = new Set();
   if (over && h.result?.showdown) for (const pot of h.result.pots) for (const id of pot.winners) for (const c of h.result.hands[id]?.cards || []) best.add(c);
   const board = [0, 1, 2, 3, 4]
-    .map((i) => (h.board[i] ? cardHTML(h.board[i], over && best.size ? (best.has(h.board[i]) ? 'hi' : 'dim') : '') : '<div class="card slot"></div>'))
+    .map((i) => {
+      if (!h.board[i]) return '<div class="card slot"></div>';
+      const hl = over && best.size ? (best.has(h.board[i]) ? 'hi' : 'dim') : '';
+      const st = boardReveal.no === h.no ? animAttr(boardReveal.times[i], 600) : null;
+      return cardHTML(h.board[i], `${hl}${st ? ' flip' : ''}`, st || '');
+    })
     .join('');
   let banner = '';
   if (over && h.result) {
@@ -473,14 +650,19 @@ function renderCenter(v) {
 function renderDock(v) {
   const me = v.players.find((p) => p.id === v.meId);
   const h = v.hand;
-  if (!me) return;
-  const myCards = me.cards ? me.cards.map((c) => cardHTML(c)).join('') : '';
-  const hn = h?.myHandName && !me.folded ? `<div class="hn">${esc(h.myHandName)}</div>` : '';
+  renderReqPrompt(v);
+  if (!me) return renderSpectatorDock(v);
+  const g = gateFor(v);
+  const myDeal = dealTimes.no === h?.no ? dealTimes.map[me.id] : null;
+  const myCards = me.cards
+    ? me.cards.map((c, k) => { const st = myDeal ? animAttr(myDeal[k], 300) : null; return cardHTML(c, st ? 'arrive' : '', st || ''); }).join('')
+    : '';
+  const hn = h?.myHandName && !me.folded && !g.flipsPending ? `<div class="hn">${esc(h.myHandName)}</div>` : '';
   $('#me').innerHTML = `${myCards ? `<div class="my-cards">${myCards}</div>` : ''}
-    <div class="meta"><b>${esc(me.name)}${me.folded ? ' · fold' : ''}</b><div class="c">${fmt(me.chips)} chip</div>${hn}</div>`;
+    <div class="meta"><b>${esc(me.name)}${me.folded ? ' · fold' : ''}</b><div class="c">${fmt(me.chips - (g.payouts[me.id] || 0))} chip</div>${hn}</div>`;
 
   const a = v.actions;
-  const key = JSON.stringify([h?.no, h?.street, h?.toAct, h?.currentBet, a, me.away, v.canRebuy, v.phase, raiseOpen]);
+  const key = JSON.stringify([h?.no, h?.street, h?.toAct, h?.currentBet, a, me.away, v.canRebuy, v.phase, raiseOpen, v.requests, g.hideResult]);
   if (key === actionsKey) return;
   actionsKey = key;
   const box = $('#actions');
@@ -549,12 +731,114 @@ function renderDock(v) {
     const t = v.players.find((p) => p.id === h.toAct);
     msg = me.inHand && !me.folded ? `Menunggu ${esc(t?.name || '')}…` : `Giliran ${esc(t?.name || '')}`;
   }
-  if (v.canRebuy) btns.push(`<button class="btn primary" data-act="rebuy">Rebuy ${fmt(v.settings.startingStack)}</button>`);
+  const incoming = (v.requests || []).find((r) => r.to === v.meId && r.accepted);
+  if (incoming) msg = `🔁 ${esc(nameOf(v, incoming.from))} gantiin kamu setelah hand ini`;
+  if (g.hideResult) msg = 'Kartu sedang dibuka…';
+  if (v.canRebuy && !g.hideResult) btns.push(`<button class="btn primary" data-act="rebuy">Rebuy ${fmt(v.settings.startingStack)}</button>`);
   if (me.away) btns.push(`<button class="btn primary" data-act="back">Kembali main</button>`);
   box.innerHTML = `<div class="wait-row"><div class="wait-msg">${msg}</div>${btns.join('')}</div>`;
 }
 
+// ------------------------------------------------------------------ spectators
+function renderSpectatorDock(v) {
+  const sp = v.spectators.find((s) => s.id === v.meId);
+  if (!sp) return;
+  $('#me').innerHTML = `<div class="watch-meta"><b>👀 Kamu menonton</b><span>${esc(sp.name)}${sp.savedChips > 0 ? ` · chip simpanan ${fmt(sp.savedChips)}` : ''}${sp.queuePos ? ` · antrian #${sp.queuePos}` : ''}</span></div>`;
+  const mine = (v.requests || []).find((r) => r.from === v.meId);
+  const key = JSON.stringify(['spec', mine, v.freeSeats, sp.queuePos, v.players.map((p) => [p.id, p.away]), v.phase]);
+  if (key === actionsKey) return;
+  actionsKey = key;
+  const box = $('#actions');
+  let msg = '';
+  const btns = [];
+  if (mine?.accepted) msg = `✅ ${esc(nameOf(v, mine.to))} setuju — kamu masuk setelah hand ini`;
+  else if (mine) {
+    msg = `🙋 Menunggu jawaban ${esc(nameOf(v, mine.to))}… <span class="req-left" data-exp="${mine.expiresAt}"></span>`;
+    btns.push('<button class="btn ghost" data-act="cancel-req">Batal</button>');
+  } else if (v.freeSeats > 0) {
+    msg = `Ada ${v.freeSeats} kursi kosong`;
+    btns.push('<button class="btn primary" data-act="sit">🪑 Duduk</button>');
+  } else {
+    const away = v.players.filter((p) => p.away).length;
+    msg = away ? `${away} pemain lagi away — bisa diambil alih` : 'Meja penuh';
+    btns.push(`<button class="btn primary" data-act="open-swap">${away ? '🔁 Ambil alih / gantian' : '🙋 Minta gantian'}</button>`);
+    btns.push(sp.queuePos ? `<button class="btn ghost" data-act="queue-off">Keluar antrian</button>` : `<button class="btn" data-act="queue-on">📋 Antri</button>`);
+  }
+  box.innerHTML = `<div class="wait-row"><div class="wait-msg">${msg}</div>${btns.join('')}</div>`;
+}
+
+function renderReqPrompt(v) {
+  const el = $('#req-prompt');
+  const r = (v.requests || []).find((x) => x.to === v.meId && !x.accepted);
+  if (!r) {
+    el.classList.add('hidden');
+    el.dataset.key = '';
+    return;
+  }
+  if (el.dataset.key === String(r.id)) return;
+  el.dataset.key = String(r.id);
+  const me = v.players.find((p) => p.id === v.meId);
+  const mode = r.mode === 'fresh'
+    ? `Dia mulai dari awal, chipmu (${fmt(me?.chips)}) disimpan buat nanti`
+    : `Dia lanjutin chipmu (${fmt(me?.chips)})`;
+  el.innerHTML = `<b>🙋 ${esc(nameOf(v, r.from))} mau gantiin kamu</b>
+    <div class="sub">${mode}. Kamu jadi penonton${v.hand && !['showdown', 'done'].includes(v.hand.street) ? ' setelah hand ini selesai' : ''}. <span class="req-left" data-exp="${r.expiresAt}"></span></div>
+    <div class="row"><button class="btn ghost" data-act="req-decline" data-id="${r.id}">Nanti dulu</button><button class="btn primary" data-act="req-accept" data-id="${r.id}">Kasih kursi</button></div>`;
+  el.classList.remove('hidden');
+}
+
+function openSwap() {
+  const v = view;
+  const sp = v.spectators.find((s) => s.id === v.meId);
+  if (!sp) return;
+  const fresh = sp.savedChips > 0 ? sp.savedChips : v.settings.startingStack;
+  $('#sheet-card').innerHTML = `<h3>Gantiin siapa?</h3>
+    <div class="mode-toggle">
+      <button data-act="set-mode" data-mode="continue" class="${swapMode === 'continue' ? 'active' : ''}">Lanjutin chip dia</button>
+      <button data-act="set-mode" data-mode="fresh" class="${swapMode === 'fresh' ? 'active' : ''}">Mulai dari awal · ${fmt(fresh)}</button>
+    </div>
+    <div class="plist">${v.players
+      .map((p) => {
+        const pending = (v.requests || []).find((r) => r.to === p.id);
+        const status = p.away ? 'away' : pending ? `diminta ${esc(nameOf(v, pending.from))}` : 'aktif';
+        const btn = p.away
+          ? `<button class="btn primary" data-act="take" data-id="${p.id}">Ambil alih</button>`
+          : `<button class="btn" data-act="req" data-id="${p.id}">Minta gantian</button>`;
+        return `<div><span>${esc(p.name)} · ${fmt(p.chips)} <span class="tag">(${status})</span></span>${btn}</div>`;
+      })
+      .join('')}</div>
+    <p class="fine">Minta gantian: pemain harus setuju dan tukerannya setelah hand selesai. Ambil alih (khusus pemain away): langsung, termasuk kartunya sekarang.</p>
+    <button class="btn ghost" data-act="close-sheet">Tutup</button>`;
+  $('#sheet').classList.remove('hidden');
+}
+
+function openSpecs() {
+  const v = view;
+  const isHost = v.hostId === v.meId;
+  const list = v.spectators
+    .slice()
+    .sort((a, b) => (a.queuePos || 99) - (b.queuePos || 99))
+    .map((s) => `<div class="spec-row"><span>${esc(s.name)}${s.isHost ? ' ★' : ''}${s.id === v.meId ? ' (kamu)' : ''} <span class="tag">${s.queuePos ? `antrian #${s.queuePos}` : ''}${s.savedChips > 0 ? ` · simpanan ${fmt(s.savedChips)}` : ''}</span></span>${isHost && s.id !== v.meId ? `<button class="btn ghost" data-act="kick" data-id="${s.id}">Keluarkan</button>` : ''}</div>`)
+    .join('');
+  $('#sheet-card').innerHTML = `<h3>👀 Penonton (${v.spectators.length})</h3>
+    <div class="plist">${list || '<p class="fine">Belum ada penonton.</p>'}</div>
+    <p class="fine">Penonton bisa chat & soundboard, tapi tidak melihat kartu pemain sampai showdown.</p>
+    <button class="btn ghost" data-act="close-sheet">Tutup</button>`;
+  $('#sheet').classList.remove('hidden');
+}
+$('#btn-specs').addEventListener('click', openSpecs);
+$('#audio-hint').addEventListener('click', () => {
+  unlock();
+  setTimeout(() => play('call'), 60);
+});
+
 function updateTimer() {
+  // show a "tap to enable sound" pill while the browser still blocks audio
+  $('#audio-hint').classList.toggle('hidden', !session || !view || isMuted() || audioReady());
+  for (const el of document.querySelectorAll('.req-left')) {
+    const left = Math.max(0, Math.ceil((Number(el.dataset.exp) - (Date.now() + clockOffset)) / 1000));
+    el.textContent = `(${left} dtk)`;
+  }
   const ring = document.querySelector('.timer-ring');
   const h = view?.hand;
   if (!ring || !h?.deadline) return;
@@ -598,6 +882,7 @@ document.addEventListener('click', async (e) => {
   if (!b || b.disabled) return;
   const act = b.dataset.act;
   if (act === 'share') return share();
+  if (act === 'open-specs') return openSpecs();
   if (act === 'open-raise') { raiseOpen = true; raiseValue = view.actions.minRaiseTo; actionsKey = ''; return render(); }
   if (act === 'close-raise') { raiseOpen = false; actionsKey = ''; return render(); }
   b.disabled = true;
@@ -615,6 +900,27 @@ document.addEventListener('click', async (e) => {
       toast('Kamu keluar dari meja');
     } else if (act === 'kick') { closeSheet(); await send('kick', { targetId: b.dataset.id }); }
     else if (act === 'close-sheet') closeSheet();
+    else if (act === 'toggle-anim') {
+      FX.setEnabled(!FX.userEnabled());
+      closeSheet();
+      toast(FX.userEnabled() ? '✨ Animasi nyala' : 'Animasi dimatikan');
+    }
+    else if (act === 'toggle-force') {
+      setForceSound(!isForceSound());
+      closeSheet();
+      toast(isForceSound() ? '🔔 Suara tetap bunyi walau iPhone mode senyap' : '🔕 Ikut mode senyap (musik lain tidak terganggu)');
+    }
+    else if (act === 'sit') await send('sit');
+    else if (act === 'queue-on') await send('queue', { on: true });
+    else if (act === 'queue-off') await send('queue', { on: false });
+    else if (act === 'open-swap') openSwap();
+    else if (act === 'set-mode') { swapMode = b.dataset.mode; openSwap(); }
+    else if (act === 'req') { closeSheet(); const r = await send('request', { targetId: b.dataset.id, mode: swapMode }); if (r?.ok) toast('🙋 Permintaan terkirim'); }
+    else if (act === 'take') { closeSheet(); const r = await send('takeover', { targetId: b.dataset.id, mode: swapMode }); if (r?.ok) toast('🔁 Kamu ambil alih kursinya!'); }
+    else if (act === 'cancel-req') await send('cancelRequest');
+    else if (act === 'req-accept') await send('respond', { reqId: Number(b.dataset.id), accept: true });
+    else if (act === 'req-decline') await send('respond', { reqId: Number(b.dataset.id), accept: false });
+    else if (act === 'stand') { closeSheet(); await send('stand'); }
     else if (act === 'toggle-chat') {
       chatMuted = !chatMuted;
       save('holdem.chatMuted', chatMuted);
@@ -654,8 +960,12 @@ $('#btn-menu').addEventListener('click', () => {
       .join('')}</div>
     <p class="fine">Blind ${fmt(v.settings.smallBlind)}/${fmt(v.settings.bigBlind)} · Chip awal ${fmt(v.settings.startingStack)} · ${v.settings.turnSeconds} dtk/giliran</p>
     <button class="btn" data-act="share">Bagikan link undangan</button>
+    <button class="btn" data-act="toggle-anim">${FX.userEnabled() ? '✨ Animasi: NYALA' : '✨ Animasi: MATI'}</button>
     <button class="btn" data-act="toggle-chat">${chatMuted ? 'Tampilkan chat' : 'Bisukan chat'}</button>
-    ${v.phase === 'playing' && !me?.away ? '<button class="btn" data-act="sitout">Duduk dulu (skip hand berikutnya)</button>' : ''}
+    ${canForceSound() ? `<button class="btn" data-act="toggle-force">${isForceSound() ? '🔔 Bunyi walau mode senyap: NYALA' : '🔕 Bunyi walau mode senyap: MATI'}</button>` : ''}
+    ${me && v.phase === 'playing' && !me.away ? '<button class="btn" data-act="sitout">Duduk dulu (skip hand berikutnya)</button>' : ''}
+    ${me && !(me.inHand && !me.folded && v.hand && !['showdown', 'done'].includes(v.hand.street)) ? '<button class="btn" data-act="stand">👀 Jadi penonton (chip disimpan)</button>' : ''}
+    ${v.spectators?.length ? `<button class="btn" data-act="open-specs">👀 Lihat penonton (${v.spectators.length})</button>` : ''}
     <button class="btn danger" data-act="leave">Keluar dari meja</button>
     <button class="btn ghost" data-act="close-sheet">Tutup</button>`;
   $('#sheet').classList.remove('hidden');
