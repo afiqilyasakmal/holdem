@@ -113,3 +113,28 @@ test('transfer host to a player or a spectator', async () => {
   assert.equal(vs.hostId, vs.meId);
   assert.equal(vs.canStart, true, 'spectator host can start the game');
 });
+
+test('leaving and rejoining with the same name keeps one record; old token-keyed stats are merged', () => {
+  const T = 5_000_000;
+  const room = createRoom({ code: 'M', now: T });
+  addPlayer(room, { id: 'a', token: 'ta', name: 'Afiq', now: T });
+  addPlayer(room, { id: 'b', token: 'tb', name: 'Budi', now: T });
+  addPlayer(room, { id: 'x', token: 'tx', name: 'Tejo', now: T });
+  removePlayer(room, 'x', T); // joined and left without playing
+  removePlayer(room, 'a', T);
+  addPlayer(room, { id: 'a2', token: 'ta2', name: 'afiq', now: T }); // back, new token, same name
+  const list = standings(room);
+  assert.equal(list.filter((x) => x.name.toLowerCase() === 'afiq').length, 1);
+  assert.equal(list.find((x) => x.name === 'afiq').buyIn, 2000);
+  assert.ok(!list.some((x) => x.name === 'Tejo'), 'never played, net 0: hidden');
+  // legacy layout: one record per token
+  const legacy = createRoom({ code: 'L', now: T });
+  legacy.players = [{ id: 'p', token: 't2', name: 'Afiq', seat: 0, chips: 1500 }];
+  legacy.stats = {
+    t1: { name: 'Afiq', order: 0, buyIn: 1000, cashout: 1200, rebuys: 0, hands: 3, won: 1, biggestPot: 300, allIns: 0, folds: 1, foldWins: 0, best: null },
+    t2: { name: 'Afiq', order: 2, buyIn: 1000, cashout: 0, rebuys: 0, hands: 2, won: 1, biggestPot: 500, allIns: 1, folds: 0, foldWins: 1, best: null },
+  };
+  const merged = standings(legacy);
+  assert.equal(merged.length, 1);
+  assert.deepEqual([merged[0].buyIn, merged[0].value, merged[0].net, merged[0].hands, merged[0].biggestPot], [2000, 2700, 700, 5, 500]);
+});

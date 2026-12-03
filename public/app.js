@@ -117,7 +117,35 @@ document.querySelectorAll('.tab').forEach((b) =>
 );
 $('#code').addEventListener('input', (e) => {
   e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+  renderCodeCards();
 });
+// the join code is shown on four playing cards that turn face up as you type
+const CODE_SUITS = ['♠', '♥', '♣', '♦'];
+function renderCodeCards() {
+  const v = $('#code').value;
+  $('#code-cards').innerHTML = [0, 1, 2, 3]
+    .map((i) => {
+      const ch = v[i];
+      const red = i % 2 === 1;
+      return `<div class="code-card${ch ? ' up' : ''}${i === v.length ? ' cursor' : ''}"><div class="back"></div><div class="face${red ? ' red' : ''}"><small>${CODE_SUITS[i]}</small>${ch ? esc(ch) : ''}</div></div>`;
+    })
+    .join('');
+}
+for (const ev of ['focus', 'blur']) $('#code').addEventListener(ev, renderCodeCards);
+renderCodeCards();
+// chip / blind pickers write into hidden inputs read by "Bikin meja"
+document.querySelectorAll('[data-stack]').forEach((b) =>
+  b.addEventListener('click', () => {
+    document.querySelectorAll('[data-stack]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+    $('#stack').value = b.dataset.stack;
+  }),
+);
+document.querySelectorAll('[data-blinds]').forEach((b) =>
+  b.addEventListener('click', () => {
+    document.querySelectorAll('[data-blinds]').forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+    $('#blinds').value = b.dataset.blinds;
+  }),
+);
 $('#code').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btn-join').click());
 
 function getName() {
@@ -804,18 +832,28 @@ const hostTools = (id) =>
 const signed = (n) => (n > 0 ? `+${fmt(n)}` : n < 0 ? `−${fmt(-n)}` : '±0');
 const MEDALS = ['🥇', '🥈', '🥉'];
 
-function standingRows(list, final) {
-  const last = list.length - 1;
-  return list
+function standingRows(all, final) {
+  const here = all.filter((x) => x.here);
+  const gone = all.filter((x) => !x.here);
+  const last = here.length - 1;
+  const rows = here
     .map((x, i) => {
-      const medal = MEDALS[i] || (final && i === last && x.net < 0 && list.length > 3 ? '💸' : `${i + 1}.`);
+      const medal = MEDALS[i] || (final && i === last && x.net < 0 && here.length > 3 ? '💸' : `${i + 1}.`);
       return `<div class="st-row${i === 0 && x.net > 0 ? ' champ' : ''}">
         <span class="st-rank">${medal}</span>
-        <span class="st-name">${esc(x.name)}${x.here ? '' : ' <small>(keluar)</small>'}<small>modal ${fmt(x.buyIn)}${x.rebuys ? ` · ${x.rebuys}× rebuy` : ''} · menang ${x.won}/${x.hands} hand</small></span>
+        <span class="st-name">${esc(x.name)}<small>modal ${fmt(x.buyIn)}${x.rebuys ? `, ${x.rebuys}× rebuy` : ''}, menang ${x.won} dari ${x.hands} hand</small></span>
         <span class="st-net ${x.net > 0 ? 'up' : x.net < 0 ? 'down' : ''}">${signed(x.net)}</span>
       </div>`;
     })
     .join('');
+  const goneRows = gone
+    .map((x) => `<div class="st-row gone">
+        <span class="st-rank">🚪</span>
+        <span class="st-name">${esc(x.name)}<small>main ${x.hands} hand, pulang bawa ${fmt(x.value)}</small></span>
+        <span class="st-net ${x.net > 0 ? 'up' : x.net < 0 ? 'down' : ''}">${signed(x.net)}</span>
+      </div>`)
+    .join('');
+  return (rows || '<p class="fine">Belum ada yang main.</p>') + (goneRows ? `<h4 class="st-sub">Sudah keluar</h4>${goneRows}` : '');
 }
 
 function openStandings() {

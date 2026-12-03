@@ -12,58 +12,65 @@
   <body>
     <!-- HOME -->
     <main id="home" class="screen">
-      <div class="home-card">
-        <div class="brand">
-          <div class="brand-cards" aria-hidden="true">
-            <span class="mini-card">A<i>♠</i></span><span class="mini-card red">K<i>♥</i></span>
-          </div>
-          <h1>Holdem <em>Yuk!</em></h1>
-          <p class="tag">Texas Hold'em untuk 2–6 teman. Tanpa akun, cukup kode meja.</p>
-        </div>
+      <div class="rail">
+        <div class="felt-home">
+          <header class="hero">
+            <div class="hero-fan" aria-hidden="true">
+              <span class="pc">A<i>♠</i></span><span class="pc red">K<i>♥</i></span>
+              <span class="hero-chip"></span>
+            </div>
+            <h1>Holdem Yuk!</h1>
+            <p class="lede">Poker bareng tongkrongan, langsung dari browser. Satu orang bikin meja, yang lain masuk pakai kode.</p>
+          </header>
 
-        <label class="field">
-          <span>Nama kamu</span>
-          <input id="name" maxlength="20" autocomplete="nickname" placeholder="mis. Afiq" />
-        </label>
-
-        <div class="tabs" role="tablist">
-          <button class="tab active" data-tab="join" role="tab">Gabung</button>
-          <button class="tab" data-tab="create" role="tab">Buat Meja</button>
-        </div>
-
-        <section class="tabpane" data-pane="join">
-          <label class="field">
-            <span>Kode meja</span>
-            <input id="code" class="code-input" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="K7QX" />
-          </label>
-          <button id="btn-join" class="btn primary big">Gabung ke Meja</button>
-          <button id="btn-watch" class="btn ghost big">👀 Nonton aja</button>
-        </section>
-
-        <section class="tabpane hidden" data-pane="create">
-          <div class="row2">
+          <section class="entry">
             <label class="field">
-              <span>Chip awal</span>
-              <select id="stack">
-                <option value="500">500</option>
-                <option value="1000" selected>1.000</option>
-                <option value="2000">2.000</option>
-                <option value="5000">5.000</option>
-              </select>
+              <span>Nama kamu</span>
+              <input id="name" maxlength="20" autocomplete="nickname" placeholder="Nama di meja" />
             </label>
-            <label class="field">
-              <span>Blind</span>
-              <select id="blinds">
-                <option value="5/10">5 / 10</option>
-                <option value="10/20" selected>10 / 20</option>
-                <option value="25/50">25 / 50</option>
-                <option value="50/100">50 / 100</option>
-              </select>
-            </label>
-          </div>
-          <button id="btn-create" class="btn primary big">Buat Meja Baru</button>
-        </section>
-        <p class="fine">Butuh minimal 2 pemain · maksimal 6 · No-Limit</p>
+
+            <div class="tabs" role="tablist">
+              <button class="tab active" data-tab="join" role="tab">Gabung meja</button>
+              <button class="tab" data-tab="create" role="tab">Bikin meja</button>
+            </div>
+
+            <section class="tabpane" data-pane="join">
+              <label class="field code-field">
+                <span>Kode meja</span>
+                <div class="code-cards" id="code-cards" aria-hidden="true"></div>
+                <input id="code" class="code-input" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false" inputmode="text" aria-label="Kode meja, 4 karakter" />
+              </label>
+              <button id="btn-join" class="btn primary big">Gabung</button>
+              <button id="btn-watch" class="btn link">Nonton dulu tanpa ikut main</button>
+            </section>
+
+            <section class="tabpane hidden" data-pane="create">
+              <div class="field">
+                <span>Chip awal tiap pemain</span>
+                <div class="chips-pick" role="radiogroup" aria-label="Chip awal">
+                  <button type="button" class="pick-chip c500" data-stack="500" role="radio">500</button>
+                  <button type="button" class="pick-chip c1000 on" data-stack="1000" role="radio">1rb</button>
+                  <button type="button" class="pick-chip c2000" data-stack="2000" role="radio">2rb</button>
+                  <button type="button" class="pick-chip c5000" data-stack="5000" role="radio">5rb</button>
+                </div>
+                <input type="hidden" id="stack" value="1000" />
+              </div>
+              <div class="field">
+                <span>Small / big blind</span>
+                <div class="blind-pick" role="radiogroup" aria-label="Blind">
+                  <button type="button" data-blinds="5/10" role="radio">5/10</button>
+                  <button type="button" class="on" data-blinds="10/20" role="radio">10/20</button>
+                  <button type="button" data-blinds="25/50" role="radio">25/50</button>
+                  <button type="button" data-blinds="50/100" role="radio">50/100</button>
+                </div>
+                <input type="hidden" id="blinds" value="10/20" />
+              </div>
+              <button id="btn-create" class="btn primary big">Bikin meja</button>
+            </section>
+          </section>
+
+          <p class="house-rules">No-Limit Hold'em untuk 2 sampai 6 pemain. Tanpa akun, tanpa uang sungguhan.</p>
+        </div>
       </div>
     </main>
 

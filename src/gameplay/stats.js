@@ -1,5 +1,5 @@
-// Per-person session statistics. Keyed by the person's secret token (server-only), because the token is
-// what follows a person when seats are swapped. Only names leave the server.
+// Per-person session statistics, keyed by name (case-insensitive). Names are unique at the table and travel
+// with the person through seat swaps, and someone who leaves and comes back under the same name keeps one record.
 const blank = (name, order) => ({
   name,
   order,
@@ -15,10 +15,36 @@ const blank = (name, order) => ({
   best: null, // { score, desc } best showdown hand
 });
 
-export function stat(room, token, name) {
-  room.stats ||= {};
-  let s = room.stats[token];
-  if (!s) s = room.stats[token] = blank(name, Object.keys(room.stats).length);
+const keyOf = (name) => String(name || '').trim().toLowerCase();
+const SUM = ['buyIn', 'cashout', 'rebuys', 'hands', 'won', 'allIns', 'folds', 'foldWins'];
+
+function merge(into, s) {
+  for (const k of SUM) into[k] += s[k] || 0;
+  into.biggestPot = Math.max(into.biggestPot, s.biggestPot || 0);
+  if (s.best && (!into.best || cmp(s.best.score, into.best.score) > 0)) into.best = s.best;
+  into.order = Math.min(into.order, s.order ?? into.order);
+}
+
+/** Older rooms stored one record per token: fold them into one record per name. */
+function migrate(room) {
+  if (room.statsV === 2) return;
+  const out = {};
+  for (const s of Object.values(room.stats || {})) {
+    const k = keyOf(s.name);
+    if (!out[k]) out[k] = { ...blank(s.name, s.order ?? 0), best: null };
+    merge(out[k], s);
+    out[k].name = s.name;
+  }
+  room.stats = out;
+  room.statsV = 2;
+}
+
+// eslint-disable-next-line no-unused-vars
+export function stat(room, _token, name) {
+  migrate(room);
+  const k = keyOf(name);
+  let s = room.stats[k];
+  if (!s) s = room.stats[k] = blank(name, Object.keys(room.stats).length);
   if (name) s.name = name;
   return s;
 }
@@ -29,18 +55,23 @@ export function statOf(room, id) {
   return p ? stat(room, p.token, p.name) : null;
 }
 
+const byName = (list, k) => (list || []).find((x) => keyOf(x.name) === k);
 /** Current chip value of a person: seated stack or saved stack, plus anything already cashed out. */
-function value(room, token, s) {
-  const seated = room.players.find((p) => p.token === token);
-  const watching = (room.spectators || []).find((x) => x.token === token);
-  return s.cashout + (seated ? seated.chips : watching?.savedChips || 0);
+function value(room, k, s) {
+  const seated = byName(room.players, k);
+  const watching = byName(room.spectators, k);
+  // during a hand, count chips already in the pot as still theirs: standings reflect the start of the hand
+  const h = room.hand;
+  const inPot = seated && h && h.street !== 'showdown' && h.street !== 'done' ? h.ps[seated.id]?.contrib || 0 : 0;
+  return s.cashout + (seated ? seated.chips + inPot : watching?.savedChips || 0);
 }
 
 export function standings(room) {
+  migrate(room);
   return Object.entries(room.stats || {})
     .filter(([, s]) => s.buyIn > 0)
-    .map(([token, s]) => {
-      const v = value(room, token, s);
+    .map(([k, s]) => {
+      const v = value(room, k, s);
       return {
         name: s.name,
         buyIn: s.buyIn,
@@ -55,10 +86,11 @@ export function standings(room) {
         foldWins: s.foldWins,
         best: s.best?.desc || null,
         bestScore: s.best?.score || null,
-        here: !!room.players.find((p) => p.token === token) || !!(room.spectators || []).find((x) => x.token === token),
+        here: !!byName(room.players, k) || !!byName(room.spectators, k),
         order: s.order,
       };
     })
+    .filter((x) => x.here || x.hands > 0 || x.net !== 0) // joined and left without playing: not worth a row
     .sort((a, b) => b.net - a.net || a.order - b.order);
 }
 
