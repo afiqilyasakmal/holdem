@@ -1,4 +1,4 @@
-# One-Page Brief — "Holdem Kamar" (Texas Hold'em Multiplayer Browser)
+# One-Page Brief — "Holdem Yuk!" (Texas Hold'em Multiplayer Browser)
 
 > Output dari langkah `/brainstorm` (rigor: minimal) ala Claude Code Game Studios.
 

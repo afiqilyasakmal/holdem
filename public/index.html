@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
     <meta name="theme-color" content="#0b2a1f" />
     <meta name="description" content="Main Texas Hold'em bareng teman di browser. Bikin meja, bagikan kode 4 karakter, langsung main." />
-    <title>Holdem Bareng</title>
+    <title>Holdem Yuk!</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
   </head>
@@ -17,13 +17,13 @@
           <div class="brand-cards" aria-hidden="true">
             <span class="mini-card">A<i>♠</i></span><span class="mini-card red">K<i>♥</i></span>
           </div>
-          <h1>Holdem <em>Bareng</em></h1>
+          <h1>Holdem <em>Yuk!</em></h1>
           <p class="tag">Texas Hold'em untuk 2–6 teman. Tanpa akun, cukup kode meja.</p>
         </div>
 
         <label class="field">
           <span>Nama kamu</span>
-          <input id="name" maxlength="14" autocomplete="nickname" placeholder="mis. Afiq" />
+          <input id="name" maxlength="20" autocomplete="nickname" placeholder="mis. Afiq" />
         </label>
 
         <div class="tabs" role="tablist">
@@ -73,6 +73,7 @@
           <small>KODE</small><b id="room-code">----</b><span class="copy-ico" aria-hidden="true">⧉</span>
         </button>
         <div id="hand-info" class="hand-info"></div>
+        <button id="btn-sound" class="icon-btn" aria-label="Suara">🔊</button>
         <button id="btn-log" class="icon-btn" aria-label="Riwayat">☰</button>
         <button id="btn-menu" class="icon-btn" aria-label="Menu">⋯</button>
       </header>
@@ -88,7 +89,9 @@
             </div>
           </div>
           <div id="seats"></div>
+          <div id="bubbles"></div>
         </div>
+        <button id="btn-chat" class="chat-fab" aria-label="Quick chat">💬</button>
         <aside id="log" class="log"><h3>Riwayat</h3><ol id="log-list"></ol></aside>
       </div>
 

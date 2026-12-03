@@ -1,7 +1,7 @@
 // Per-player projection of the room. Never leaks the deck or opponents' hole cards before showdown.
 import { PROTOCOL_VERSION } from '../gameplay/config.js';
 import { legalActions, isHandOver } from '../gameplay/engine.js';
-import { bestHand } from '../gameplay/cards.js';
+import { bestHand, describeHand } from '../gameplay/cards.js';
 
 export function viewFor(room, meId, storeKind, now) {
   const h = room.hand;
@@ -55,7 +55,7 @@ export function viewFor(room, meId, storeKind, now) {
   const me = room.players.find((p) => p.id === meId);
   const myPs = h?.ps[meId];
   if (hand && myPs && !myPs.folded && h.board.length >= 3)
-    hand.myHandName = bestHand([...myPs.hole, ...h.board]).name;
+    hand.myHandName = describeHand(bestHand([...myPs.hole, ...h.board]), myPs.hole);
   return {
     protocol: PROTOCOL_VERSION,
     store: storeKind,
@@ -73,5 +73,6 @@ export function viewFor(room, meId, storeKind, now) {
     canStart: room.phase === 'lobby' && room.hostId === meId,
     canRebuy: !!me && me.chips === 0 && !(myPs && !myPs.folded && !over),
     log: room.log.slice(-12),
+    events: (room.events || []).slice(-20),
   };
 }

@@ -2,7 +2,7 @@
 // Pure-ish: functions mutate the room object passed in and never touch I/O.
 // `now` (ms) and `rng` are injected so tests are deterministic.
 import { GAME } from './config.js';
-import { newDeck, shuffle, bestHand, compareScores } from './cards.js';
+import { newDeck, shuffle, bestHand, compareScores, describeHand } from './cards.js';
 
 export class GameError extends Error {}
 const fail = (msg) => {
@@ -71,6 +71,7 @@ export function addPlayer(room, { id, token, name, now }) {
   room.players.push(p);
   if (!room.hostId) room.hostId = id;
   log(room, now, `${p.name} bergabung`);
+  emit(room, 'join', { id });
   return p;
 }
 
@@ -91,6 +92,7 @@ export function removePlayer(room, playerId, now) {
   if (h && h.ps[playerId]) h.ps[playerId].left = true;
   room.players = room.players.filter((x) => x.id !== playerId);
   log(room, now, `${p.name} keluar`);
+  emit(room, 'leave', { id: playerId });
   if (room.hostId === playerId) room.hostId = room.players[0]?.id ?? null;
   if (h && !isHandOver(h)) advance(room, now);
   if (room.players.length < GAME.minPlayers && !(h && !isHandOver(h))) {
@@ -112,6 +114,7 @@ export function startGame(room, playerId, now, rng) {
   if (ready.length < GAME.minPlayers) fail(`Butuh minimal ${GAME.minPlayers} pemain dengan chip`);
   room.phase = 'playing';
   log(room, now, 'Permainan dimulai!');
+  emit(room, 'start');
   startHand(room, now, rng);
 }
 
@@ -122,6 +125,7 @@ export function rebuy(room, playerId, now) {
   if (ps && !ps.folded && !isHandOver(room.hand)) fail('Tunggu hand ini selesai');
   p.chips = room.settings.startingStack;
   log(room, now, `${p.name} rebuy ${p.chips}`);
+  emit(room, 'rebuy', { id: playerId });
 }
 
 export function setAway(room, playerId, away, now) {
@@ -199,6 +203,7 @@ export function startHand(room, now, rng) {
   h.currentBet = bigBlind;
   h.need = eligible.filter((p) => !h.ps[p.id].allIn).map((p) => p.id);
   log(room, now, `Hand #${h.no} — dealer ${btn.name}`);
+  emit(room, 'hand', { no: h.no });
   const first = headsUp ? sb : nextBySeat(eligible, bb.seat, () => true);
   h.toAct = null;
   setNextToAct(room, first.seat - 0.5, now); // first player itself is a candidate
@@ -313,6 +318,7 @@ export function applyAction(room, playerId, action, amount, now) {
   if (!h.acted.includes(playerId)) h.acted.push(playerId);
   const amt = ['Call', 'Bet', 'Raise', 'All-in'].includes(ps.last) ? ` ${ps.bet}` : '';
   log(room, now, `${p.name}: ${ps.last}${amt}`);
+  emit(room, 'act', { id: playerId, action: ps.last });
   getPlayer(room, playerId).away = false;
   setNextToAct(room, p.seat, now);
   advance(room, now);
@@ -337,6 +343,7 @@ function advance(room, now) {
     return;
   }
   // betting round complete
+  if (Object.values(h.ps).some((x) => x.bet > 0)) emit(room, 'collect');
   for (const id of Object.keys(h.ps)) h.ps[id].bet = 0;
   h.currentBet = 0;
   h.minRaise = room.settings.bigBlind;
@@ -368,6 +375,7 @@ function dealStreet(room, now) {
     h.street = 'river';
   }
   log(room, now, `${h.street.toUpperCase()}: ${h.board.join(' ')}`);
+  emit(room, 'street', { street: h.street });
 }
 
 /** Build main + side pots from total contributions. */
@@ -405,7 +413,11 @@ function finishHand(room, now, showdown) {
   const pots = buildPots(h.ps);
   const live = livePlayers(room);
   const evals = {};
-  if (showdown) for (const id of live) evals[id] = bestHand([...h.ps[id].hole, ...h.board]);
+  if (showdown)
+    for (const id of live) {
+      const best = bestHand([...h.ps[id].hole, ...h.board]);
+      evals[id] = { ...best, desc: describeHand(best, h.ps[id].hole) };
+    }
 
   // order for odd chips: first seat left of the button
   const seatOf = (id) => getPlayer(room, id)?.seat ?? 99;
@@ -437,6 +449,8 @@ function finishHand(room, now, showdown) {
     results.push({ amount: pot.amount, winners, payouts });
   }
 
+  if (showdown) emit(room, 'showdown');
+  emit(room, 'win', { winners: [...new Set(results.flatMap((r) => r.winners))], showdown });
   h.street = showdown ? 'showdown' : 'done';
   h.toAct = null;
   h.deadline = null;
@@ -445,12 +459,12 @@ function finishHand(room, now, showdown) {
     showdown,
     pots: results,
     hands: Object.fromEntries(
-      Object.entries(evals).map(([id, e]) => [id, { name: e.name, cards: e.cards }]),
+      Object.entries(evals).map(([id, e]) => [id, { name: e.name, desc: e.desc, cards: e.cards }]),
     ),
   };
   for (const r of results) {
     const names = r.winners.map((id) => h.ps[id] && (getPlayer(room, id)?.name || '?')).join(', ');
-    const how = showdown && r.winners[0] && evals[r.winners[0]] ? ` (${evals[r.winners[0]].name})` : '';
+    const how = showdown && r.winners[0] && evals[r.winners[0]] ? ` (${evals[r.winners[0]].desc})` : '';
     log(room, now, `${names} menang ${r.amount}${how}`);
   }
   const pause = showdown ? room.settings.showdownSeconds : GAME.foldWinSeconds;
@@ -477,6 +491,7 @@ export function tick(room, now, rng) {
     const la = legalActions(room, id);
     const p = getPlayer(room, id);
     log(room, now, `${p.name} kehabisan waktu`);
+    emit(room, 'timeout', { id });
     applyAction(room, id, la.canCheck ? 'check' : 'fold', 0, now);
     p.away = true;
     return true;
@@ -491,6 +506,13 @@ export function needsTick(room, now) {
   if (!h) return true;
   if (isHandOver(h)) return !!room.nextHandAt && now >= room.nextHandAt;
   return !!h.deadline && now >= h.deadline;
+}
+
+/** Structured events for client sound/animation (ring buffer, monotonically increasing seq). */
+export function emit(room, type, data = {}) {
+  room.seq = (room.seq || 0) + 1;
+  (room.events ||= []).push({ seq: room.seq, type, ...data });
+  if (room.events.length > 40) room.events.splice(0, room.events.length - 40);
 }
 
 function log(room, now, msg) {

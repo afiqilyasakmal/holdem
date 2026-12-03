@@ -1,0 +1,70 @@
+{
+  "_cara_pakai": "Taruh file MP3 di folder ini dengan nama sesuai kolom 'file'. Tombol yang file-nya belum ada otomatis disembunyikan. Tambah entri baru: id (huruf kecil/angka/-), label, emoji, file. Entri dengan 'synth' adalah bunyi bawaan (tanpa file). Opsional 'gain' (0.1–2) untuk menyamakan volume antar klip.",
+  "maxSeconds": 6,
+  "sounds": [
+    {
+      "id": "faah",
+      "label": "FAAAH",
+      "emoji": "😩",
+      "file": "faah.mp3",
+      "gain": 1.0
+    },
+    {
+      "id": "dum",
+      "label": "DUMM",
+      "emoji": "😱",
+      "file": "dum.mp3",
+      "gain": 0.55
+    },
+    {
+      "id": "haha",
+      "label": "HAHAHA",
+      "emoji": "🤣",
+      "file": "haha.mp3",
+      "gain": 1.5
+    },
+    {
+      "id": "spongebob-sad",
+      "label": "Sad",
+      "emoji": "😢",
+      "file": "spongebob-sad.mp3",
+      "gain": 0.85
+    },
+    {
+      "id": "s-trombone",
+      "label": "Wah-wah",
+      "emoji": "🎺",
+      "synth": "sadTrombone"
+    },
+    {
+      "id": "s-rimshot",
+      "label": "Ba-dum-tss",
+      "emoji": "🥁",
+      "synth": "rimshot"
+    },
+    {
+      "id": "s-airhorn",
+      "label": "Airhorn",
+      "emoji": "📯",
+      "synth": "airhorn"
+    },
+    {
+      "id": "s-buzzer",
+      "label": "Salah!",
+      "emoji": "❌",
+      "synth": "buzzer"
+    },
+    {
+      "id": "s-crickets",
+      "label": "Krik-krik",
+      "emoji": "🦗",
+      "synth": "crickets"
+    },
+    {
+      "id": "s-chicken",
+      "label": "Petok!",
+      "emoji": "🐔",
+      "synth": "chicken"
+    }
+  ]
+}

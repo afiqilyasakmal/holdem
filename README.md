@@ -1,4 +1,4 @@
-# ♠ Holdem Bareng — Texas Hold'em multiplayer di browser
+# ♠ Holdem Yuk! — Texas Hold'em multiplayer di browser
 
 Main No-Limit Texas Hold'em bareng 2–6 teman. Satu orang **Buat Meja** → dapat **kode 4 karakter** (mis. `K7QX`) →
 teman **Gabung** pakai kode itu (atau buka link undangan `https://domainmu/?room=K7QX`). Jalan di HP (portrait & landscape) dan laptop.
@@ -9,6 +9,10 @@ teman **Gabung** pakai kode itu (atau buka link undangan `https://domainmu/?room
 - Timer 30 detik/giliran (otomatis check/fold, pemain jadi "away"), hand berikutnya mulai otomatis.
 - Host bisa atur chip awal & blind, mengeluarkan pemain; pemain bangkrut bisa **Rebuy**.
 - Shortcut laptop: **F** fold · **C** check/call · **R** raise.
+- **Efek suara** untuk semua fase (kocok & bagi kartu, check/call/bet/raise/all-in/fold, chip ke pot, flop/turn/river, showdown, menang/kalah, giliranmu, hitung mundur 5 detik terakhir, join/keluar/rebuy). Dibuat langsung di browser (Web Audio), tanpa file audio. Tombol 🔊/🔇 di kanan atas.
+- **Quick chat 💬** untuk nge-bluff: 20 kalimat siap pakai (Gertak, Pura-pura lemah, Ngompor, Reaksi), 12 emoji, dan ketik bebas (maks 40 karakter). Muncul sebagai gelembung di atas kursi selama ~3 detik dan tercatat di Riwayat. Tanpa filter kata kasar (bisa dinyalakan lewat `filterProfanity` di `CHAT`, `src/gameplay/config.js`). Dibatasi 1 pesan / 2 detik. Bisa dibisukan lewat menu ⋯. Shortcut laptop: **T**.
+- **Soundboard 🔊** (tab *Suara* di panel chat): bunyi ledekan yang diputar di HP semua pemain, maksimal 6 detik, satu bunyi dalam satu waktu. Ada 6 bunyi bawaan (Wah-wah, Ba-dum-tss, Airhorn, Salah!, Krik-krik, Petok!) dan 6 slot untuk file MP3 sendiri (lihat *Menambah suara sendiri* di bawah).
+  Chat tidak butuh database tambahan: disimpan di data meja yang sama (hanya ~40 kejadian terakhir) dan ikut terhapus bersama meja.
 - **Nol dependency npm.**
 
 ---
@@ -63,10 +67,11 @@ src/gameplay/cards.js           Deck + evaluator 7 kartu
 src/gameplay/engine.js          Mesin Hold'em (murni, tanpa I/O, bisa dites)
 src/networking/rooms.js         Protokol request → engine (create/join/state/act/…)
 src/networking/view.js          Proyeksi state per pemain (menyembunyikan kartu lawan & deck)
+src/networking/chat.js          Validasi & filter kata kasar untuk chat
 src/networking/store.js         Upstash REST (fetch) + fallback memori + lock per meja
 api/game.js                     Vercel Serverless Function: POST /api/game
 public/                         UI (HTML/CSS/JS murni, responsif) — tidak memegang state game
-tests/                          node:test (engine, API) + E2E Playwright + mock Upstash
+tests/                          node:test (engine, API, chat) + E2E Playwright (main & chat) + mock Upstash
 tools/dev-server.js             Server lokal yang meniru Vercel
 production/qa/evidence/         Screenshot bukti QA
 ```
@@ -78,6 +83,24 @@ jadi tidak perlu proses latar. Detail & trade-off: `docs/adr/0001-realtime-di-ve
 
 **Kuota:** tiap poll ≈ 1 command Redis. 6 pemain ≈ 18 ribu command/jam. Paket gratis Upstash cukup untuk
 main santai; cek dashboard Upstash kalau sering main lama, atau perbesar `POLL_MS` di `public/app.js`.
+
+### Menambah suara sendiri (soundboard)
+1. Unduh MP3-nya (mis. dari myinstants: buka halaman bunyinya → **Download MP3**).
+2. Ganti namanya sesuai tabel, lalu taruh di folder `public/sounds/`:
+
+   | Tombol | Nama file |
+   |---|---|
+   | 😩 FAAAH | `faah.mp3` |
+   | 😱 DUMM | `dum.mp3` |
+   | 🤣 HAHAHA | `haha.mp3` |
+   | 🤡 Meme | `meme.mp3` |
+   | 💥 Vine Boom | `vine-boom.mp3` |
+   | 😢 Sad | `spongebob-sad.mp3` |
+
+3. `git add . && git commit -m "Tambah suara" && git push`. Tombol yang file-nya belum ada otomatis disembunyikan.
+
+Mau tombol lain? Tambah entri di `public/sounds/sounds.json` (`id`, `label`, `emoji`, `file`), taruh file-nya, push.
+Klip yang lebih dari 6 detik dipotong otomatis (atur `maxSeconds`); `gain` per klip untuk menyamakan volume. Usahakan file kecil (< 200 KB) supaya cepat dimuat di HP.
 
 ### Mengubah aturan
 Semua nilai ada di `src/gameplay/config.js` (waktu giliran, jeda showdown, opsi chip/blind, maks pemain).

@@ -80,3 +80,50 @@ test('table is full at 6 players; leave deletes empty room', async () => {
   const gone = await handle({ op: 'join', code: solo.code, name: 'X' });
   assert.equal(gone.status, 404);
 });
+
+test('chat: presets, emoji, free text (unfiltered by default), cooldown, length cap', async () => {
+  const { censor } = await import('../src/networking/chat.js');
+  assert.equal(censor('dasar 4nj1ng lo'), 'dasar ****** lo');
+  assert.equal(censor('ANJJJING'), '********');
+  assert.equal(censor('kue pukis enak, tailor rapi'), 'kue pukis enak, tailor rapi');
+  assert.equal(censor('tai'), '***');
+
+  const a = await handle({ op: 'create', name: 'A' });
+  const b = await handle({ op: 'join', code: a.code, name: 'B' });
+  const r1 = await handle({ op: 'chat', code: a.code, token: a.token, text: 'All-in nih, berani?' });
+  assert.ok(r1.ok, r1.error);
+  const tooSoon = await handle({ op: 'chat', code: a.code, token: a.token, text: 'lagi' });
+  assert.equal(tooSoon.status, 429);
+  const emo = await handle({ op: 'chat', code: a.code, token: b.token, kind: 'emoji', text: '🐔' });
+  assert.ok(emo.ok);
+  const badEmo = await handle({ op: 'chat', code: a.code, token: b.token, kind: 'emoji', text: 'x' });
+  assert.equal(badEmo.ok, false);
+
+  const st = await handle({ op: 'state', code: a.code, token: b.token });
+  const chats = st.view.events.filter((e) => e.type === 'chat');
+  assert.deepEqual(chats.map((c) => [c.text, c.emoji]), [['All-in nih, berani?', false], ['🐔', true]]);
+  assert.ok(st.view.log.some((l) => l.m === '💬 A: All-in nih, berani?'));
+
+  const c = await handle({ op: 'join', code: a.code, name: 'C' });
+  const d = await handle({ op: 'join', code: a.code, name: 'D' });
+  const raw = await handle({ op: 'chat', code: a.code, token: d.token, text: 'santai bro, anjing lo wkwk' });
+  assert.equal(raw.view.events.at(-1).text, 'santai bro, anjing lo wkwk', 'no censoring when filter is off');
+  const long = await handle({ op: 'chat', code: a.code, token: c.token, text: '<b>' + 'x'.repeat(100) });
+  assert.ok(long.ok);
+  const last = long.view.events.at(-1);
+  assert.equal(last.text.length, 40);
+  assert.ok(!last.text.includes('<'));
+  const empty = await handle({ op: 'chat', code: a.code, token: b.token, text: '   ' });
+  assert.equal(empty.ok, false);
+});
+
+test('chat: soundboard ids are validated', async () => {
+  const a = await handle({ op: 'create', name: 'S' });
+  const ok = await handle({ op: 'chat', code: a.code, token: a.token, kind: 'sound', text: 'vine-boom' });
+  assert.ok(ok.ok, ok.error);
+  const ev = ok.view.events.at(-1);
+  assert.deepEqual([ev.text, ev.sound], ['vine-boom', true]);
+  const b = await handle({ op: 'join', code: a.code, name: 'T' });
+  const bad = await handle({ op: 'chat', code: a.code, token: b.token, kind: 'sound', text: '../../etc' });
+  assert.equal(bad.ok, false);
+});

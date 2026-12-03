@@ -16,7 +16,7 @@ export const GAME = Object.freeze({
   turnSeconds: 30,
   showdownSeconds: 6, // pause after a showdown before next hand
   foldWinSeconds: 3, // pause after everyone folded
-  maxNameLength: 14,
+  maxNameLength: 20,
   logSize: 30,
 });
 
@@ -28,3 +28,18 @@ export const ROOM = Object.freeze({
 });
 
 export const PROTOCOL_VERSION = 1;
+
+export const CHAT = Object.freeze({
+  maxLength: 40,
+  cooldownMs: 2000,
+  // Filter kata kasar: mati (dipakai di tongkrongan sendiri). Ubah ke true untuk menyalakan.
+  filterProfanity: false,
+  emojis: ['😂', '😏', '😎', '🤔', '😱', '😭', '🤡', '🐔', '🔥', '💸', '🙏', '👀'],
+  // Kata yang disensor jika muncul di dalam kata (sudah termasuk variasi angka/huruf ganda)
+  blockedParts: [
+    'anjing', 'anjg', 'bangsat', 'bngst', 'kontol', 'kntl', 'memek', 'ngentot', 'ngntt', 'entot',
+    'jancok', 'jancuk', 'pepek', 'peler', 'bajingan', 'pukimak', 'fuck', 'bitch', 'asshole',
+  ],
+  // Kata yang disensor hanya jika berdiri sendiri (supaya "pukis" atau "tailor" aman)
+  blockedWords: ['asu', 'tai', 'mmk', 'puki', 'cuki', 'jembut', 'ajg', 'anj', 'kampang'],
+});

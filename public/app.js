@@ -1,4 +1,5 @@
-// Holdem Bareng — browser client. Owns no game state: renders the server's per-player view.
+// Holdem Yuk! — browser client. Owns no game state: renders the server's per-player view.
+import { play, isMuted, setMuted, playBoard, preload } from './sound.js';
 const PROTOCOL = 1;
 const POLL_MS = 1200;
 const POLL_HIDDEN_MS = 4000;
@@ -20,6 +21,36 @@ let raiseOpen = false;
 let raiseValue = 0;
 let actionsKey = '';
 let lastTurnAlert = '';
+let lastSeq = null; // last server event played as sound
+let lastTickSec = 0;
+let seatSlot = {}; // playerId -> table slot (pos-N), for chat bubbles
+let chatMuted = load('holdem.chatMuted') === true;
+let chatCoolUntil = 0;
+
+const CHAT_PRESETS = [
+  ['😏 Gertak', ['All-in nih, berani?', 'Kartu gue bagus banget, sumpah', 'Mending fold aja deh', 'Udah, ngalah aja', 'Yakin mau call?', 'Tinggal nunggu satu kartu lagi…']],
+  ['🥺 Pura-pura lemah', ['Waduh, kartu gue jelek nih', 'Gue nekat aja deh', 'Bismillah aja', 'Aduh, salah pencet']],
+  ['🔥 Ngompor', ['Cepetan dong, mikir apa sih', 'Takut ya?', 'Sultan mah bebas', 'Modal dikit, gaya selangit', 'Rebuy lagi nih?']],
+  ['🎉 Reaksi', ['Hoki doang itu!', 'Bad beat parah', 'Nice hand!', 'Wkwkwk', 'GG']],
+];
+const CHAT_EMOJIS = ['😂', '😏', '😎', '🤔', '😱', '😭', '🤡', '🐔', '🔥', '💸', '🙏', '👀'];
+const CHAT_MAX = 40;
+
+// Soundboard: entries from /sounds/sounds.json; file-based ones only show once the file exists
+let board = { maxSeconds: 5, sounds: [] };
+const boardById = (id) => board.sounds.find((x) => x.id === id);
+fetch('/sounds/sounds.json')
+  .then((r) => r.json())
+  .then(async (m) => {
+    const list = Array.isArray(m.sounds) ? m.sounds : [];
+    const ok = await Promise.all(
+      list.map((x) => (x.synth ? true : fetch('/sounds/' + x.file, { method: 'HEAD' }).then((r) => r.ok).catch(() => false))),
+    );
+    board = { maxSeconds: Number(m.maxSeconds) || 5, sounds: list.filter((_, i) => ok[i]) };
+  })
+  .catch(() => {});
+// decode clips after the first tap so they play instantly later
+window.addEventListener('pointerdown', () => setTimeout(() => board.sounds.forEach((x) => x.file && preload('/sounds/' + x.file)?.catch(() => {})), 50), { once: true });
 
 function load(k) {
   try { return JSON.parse(localStorage.getItem(k)); } catch { return null; }
@@ -44,6 +75,7 @@ function toast(msg, err = false) {
   const t = $('#toast');
   t.textContent = msg;
   t.className = 'toast show' + (err ? ' err' : '');
+  if (err) play('error');
   clearTimeout(toast._t);
   toast._t = setTimeout(() => (t.className = 'toast'), 2600);
 }
@@ -99,6 +131,7 @@ $('#btn-join').addEventListener('click', async (e) => {
 });
 
 function enterRoom(r) {
+  lastSeq = null;
   session = { code: r.code, token: r.token };
   save(SESSION_KEY, session);
   history.replaceState(null, '', `?room=${r.code}`);
@@ -109,6 +142,7 @@ function enterRoom(r) {
 }
 
 function exitToHome(msg) {
+  lastSeq = null;
   session = null;
   view = null;
   save(SESSION_KEY, null);
@@ -177,15 +211,145 @@ function applyView(v) {
   clockOffset = v.serverNow - Date.now();
   if (prev && prev.hand?.no !== v.hand?.no) raiseOpen = false;
   render();
+  const soundTime = playEvents(v);
   // my turn alert
   const myTurn = v.hand?.toAct === v.meId;
   const key = `${v.hand?.no}-${v.hand?.street}-${v.hand?.currentBet}`;
   if (myTurn && lastTurnAlert !== key) {
     lastTurnAlert = key;
+    play('yourTurn', soundTime + 0.1);
     if (navigator.userActivation?.hasBeenActive) try { navigator.vibrate?.(120); } catch {}
   }
-  document.title = myTurn ? '🔔 Giliranmu! · Holdem Bareng' : 'Holdem Bareng';
+  document.title = myTurn ? '🔔 Giliranmu! · Holdem Yuk!' : 'Holdem Yuk!';
 }
+
+// ------------------------------------------------------------------ sound effects
+const ACTION_SOUND = { Fold: 'fold', Check: 'check', Call: 'call', Bet: 'bet', Raise: 'bet', 'All-in': 'allIn' };
+const EVENT_GAP = { hand: 1.2, street: 0.5, showdown: 0.5, allIn: 0.7, win: 0.4 };
+
+/** Play sounds for server events we haven't heard yet, spaced out in order. Returns total delay used. */
+function playEvents(v) {
+  const evs = v.events || [];
+  const maxSeq = evs.length ? evs[evs.length - 1].seq : 0;
+  if (lastSeq === null || document.hidden || maxSeq < lastSeq) {
+    lastSeq = maxSeq; // first load / background tab / new room: don't replay history
+    return 0;
+  }
+  const fresh = evs.filter((e) => e.seq > lastSeq).slice(-8);
+  lastSeq = maxSeq;
+  let at = 0;
+  for (const e of fresh) {
+    let name = null;
+    let gap = 0.28;
+    switch (e.type) {
+      case 'act': name = ACTION_SOUND[e.action]; if (name === 'allIn') gap = EVENT_GAP.allIn; break;
+      case 'hand': name = 'deal'; gap = EVENT_GAP.hand; break;
+      case 'street': name = e.street === 'flop' ? 'flop' : 'flip'; gap = EVENT_GAP.street; break;
+      case 'collect': name = 'collect'; break;
+      case 'showdown': name = 'showdown'; gap = EVENT_GAP.showdown; break;
+      case 'win': name = e.winners?.includes(v.meId) ? 'win' : 'otherWins'; gap = EVENT_GAP.win; break;
+      case 'timeout': name = 'timeout'; break;
+      case 'join': name = e.id === v.meId ? null : 'join'; break;
+      case 'leave': name = 'leave'; break;
+      case 'rebuy': name = 'rebuy'; break;
+      case 'start': name = 'start'; break;
+      case 'chat':
+        if (!chatMuted) {
+          if (e.sound) {
+            const sb = boardById(e.text);
+            if (!sb) continue; // sound not installed on this device
+            showBubble({ ...e, text: `${sb.emoji} ${sb.label}` });
+            playBoard(sb, board.maxSeconds);
+          } else {
+            showBubble(e);
+            play('pop');
+          }
+        }
+        continue;
+    }
+    if (name) {
+      play(name, at);
+      at += gap;
+    }
+  }
+  return at;
+}
+
+// ------------------------------------------------------------------ quick chat
+function showBubble(e) {
+  const off = seatSlot[e.id];
+  if (off === undefined) return;
+  const layer = $('#bubbles');
+  layer.querySelector(`[data-id="${e.id}"]`)?.remove();
+  const b = document.createElement('div');
+  const side = off === 1 || off === 2 ? ' side-l' : off === 4 || off === 5 ? ' side-r' : '';
+  b.className = `bubble pos-${off}${side}${e.emoji ? ' emoji' : ''}${off === 3 ? ' below' : ''}`;
+  b.dataset.id = e.id;
+  b.textContent = e.text;
+  layer.appendChild(b);
+  setTimeout(() => b.remove(), e.emoji ? 2500 : 3600);
+}
+
+async function sendChat(body) {
+  const wait = chatCoolUntil - Date.now();
+  if (wait > 0) return toast(`Tunggu ${Math.ceil(wait / 1000)} detik lagi`, true);
+  closeSheet();
+  chatCoolUntil = Date.now() + 2000;
+  $('#btn-chat').classList.add('cool');
+  setTimeout(() => $('#btn-chat').classList.remove('cool'), 2000);
+  await send('chat', body);
+}
+
+function openChat(tab = 'preset') {
+  const card = $('#sheet-card');
+  const tabs = [['preset', 'Kalimat'], ['sound', 'Suara'], ['emoji', 'Emoji'], ['type', 'Ketik']];
+  let body = '';
+  if (tab === 'preset')
+    body = CHAT_PRESETS.map(([title, items]) => `<div class="chat-group"><h4>${title}</h4><div class="chat-chips">${items
+      .map((t) => `<button data-chat-text="${esc(t)}">${esc(t)}</button>`).join('')}</div></div>`).join('');
+  if (tab === 'sound')
+    body = board.sounds.length
+      ? `<div class="sound-grid">${board.sounds.map((x) => `<button data-chat-sound="${esc(x.id)}"><span>${x.emoji}</span>${esc(x.label)}</button>`).join('')}</div>
+        <p class="fine">Bunyi diputar di HP semua pemain${isMuted() ? ' (suaramu sedang 🔇)' : ''}.</p>`
+      : '<p class="fine">Belum ada suara. Taruh file MP3 di folder <b>public/sounds/</b> (lihat README).</p>';
+  if (tab === 'emoji') body = `<div class="emoji-grid">${CHAT_EMOJIS.map((e) => `<button data-chat-emoji="${e}">${e}</button>`).join('')}</div>`;
+  if (tab === 'type')
+    body = `<form class="chat-type" id="chat-form"><input id="chat-input" maxlength="${CHAT_MAX}" autocomplete="off" enterkeyhint="send" placeholder="Tulis pesan… (maks ${CHAT_MAX})"><button class="btn primary" type="submit">Kirim</button></form>
+      <div class="chat-count"><span id="chat-count">0</span>/${CHAT_MAX}</div>`;
+  card.innerHTML = `<div class="chat-tabs">${tabs.map(([k, l]) => `<button data-chat-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</button>`).join('')}</div>
+    <div class="chat-pane">${body}</div>
+    <button class="btn ghost" data-act="close-sheet">Tutup</button>`;
+  card.querySelectorAll('[data-chat-tab]').forEach((b) => b.addEventListener('click', () => openChat(b.dataset.chatTab)));
+  card.querySelectorAll('[data-chat-text]').forEach((b) => b.addEventListener('click', () => sendChat({ text: b.dataset.chatText })));
+  card.querySelectorAll('[data-chat-sound]').forEach((b) => b.addEventListener('click', () => sendChat({ kind: 'sound', text: b.dataset.chatSound })));
+  card.querySelectorAll('[data-chat-emoji]').forEach((b) => b.addEventListener('click', () => sendChat({ kind: 'emoji', text: b.dataset.chatEmoji })));
+  const form = card.querySelector('#chat-form');
+  if (form) {
+    const input = $('#chat-input');
+    input.addEventListener('input', () => ($('#chat-count').textContent = [...input.value].length));
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const text = input.value.trim();
+      if (text) sendChat({ text });
+    });
+    input.focus();
+  }
+  $('#sheet').classList.remove('hidden');
+}
+$('#btn-chat').addEventListener('click', () => openChat());
+
+function renderSoundBtn() {
+  const b = $('#btn-sound');
+  b.textContent = isMuted() ? '🔇' : '🔊';
+  b.setAttribute('aria-label', isMuted() ? 'Nyalakan suara' : 'Matikan suara');
+  b.title = isMuted() ? 'Suara mati' : 'Suara nyala';
+}
+$('#btn-sound').addEventListener('click', () => {
+  setMuted(!isMuted());
+  renderSoundBtn();
+  if (!isMuted()) play('call');
+});
+renderSoundBtn();
 
 function render() {
   const v = view;
@@ -222,6 +386,7 @@ function renderSeats(v) {
   const SLOTS = { 1: [0], 2: [0, 3], 3: [0, 2, 4], 4: [0, 2, 3, 4], 5: [0, 1, 2, 4, 5], 6: [0, 1, 2, 3, 4, 5] };
   const ordered = v.players.slice().sort((a, b) => ((a.seat - mySeat + 6) % 6) - ((b.seat - mySeat + 6) % 6));
   const slots = SLOTS[ordered.length] || SLOTS[6];
+  seatSlot = Object.fromEntries(ordered.map((p, i) => [p.id, slots[i]]));
   let html = '';
   if (v.phase === 'lobby')
     for (let off = 0; off < 6; off++)
@@ -239,7 +404,7 @@ function renderSeats(v) {
     }
     let badge = '';
     if (winners.has(p.id)) badge = `<div class="badge win">+${fmt(won[p.id])}</div>`;
-    if (over && h.result?.showdown && h.result.hands[p.id]) badge += `<div class="badge hand">${esc(h.result.hands[p.id].name)}</div>`;
+    if (over && h.result?.showdown && h.result.hands[p.id]) badge += `<div class="badge hand" title="${esc(h.result.hands[p.id].desc || '')}">${esc(h.result.hands[p.id].name)}</div>`;
     else if (!winners.has(p.id)) {
       if (p.away) badge = `<div class="badge">Away</div>`;
       else if (h && !p.inHand && v.phase === 'playing') badge = `<div class="badge">${p.chips > 0 ? 'Menunggu' : 'Bangkrut'}</div>`;
@@ -251,7 +416,7 @@ function renderSeats(v) {
       <div class="cards-row">${cards}</div>
       <div class="plate">
         <div class="avatar" style="--av:${color}">${esc(p.name[0].toUpperCase())}${ring}</div>
-        <div class="pinfo"><div class="pname">${esc(p.name)}${p.isHost ? '<span class="host-tag">★</span>' : ''}</div><div class="pchips">${fmt(p.chips)}</div></div>
+        <div class="pinfo"><div class="pname${p.name.length > 11 ? ' long' : ''}" title="${esc(p.name)}">${esc(p.name)}${p.isHost ? '<span class="host-tag">★</span>' : ''}</div><div class="pchips">${fmt(p.chips)}</div></div>
       </div>
       ${badge}
       ${h && h.button === p.seat && v.phase === 'playing' ? '<div class="dealer">D</div>' : ''}
@@ -295,7 +460,8 @@ function renderCenter(v) {
     const main = h.result.pots[0];
     if (main) {
       const ws = main.winners.map(nameOf).join(' & ');
-      const hn = h.result.showdown ? h.result.hands[main.winners[0]]?.name : '';
+      const w0 = h.result.hands[main.winners[0]];
+      const hn = h.result.showdown ? (main.winners.length > 1 ? `Seri, pot dibagi · ${w0?.desc || ''}` : w0?.desc || w0?.name) : '';
       banner = `<div class="banner">${esc(ws)} menang ${fmt(h.result.pots.reduce((s, p) => s + p.amount, 0))}${hn ? ` · ${esc(hn)}` : ''}</div>`;
       if (h.result.pots.length > 1) banner = `<div class="banner">${h.result.pots.map((p, i) => `${i ? 'Side' : 'Main'} ${fmt(p.amount)}: ${esc(p.winners.map(nameOf).join(' & '))}`).join(' · ')}</div>`;
     }
@@ -395,6 +561,13 @@ function updateTimer() {
   const total = view.settings.turnSeconds * 1000;
   const left = Math.max(0, h.deadline - (Date.now() + clockOffset));
   ring.setAttribute('stroke-dashoffset', String(100 - (left / total) * 100));
+  if (h.toAct === view.meId && left > 0 && left <= 5000) {
+    const sec = Math.ceil(left / 1000);
+    if (sec !== lastTickSec) {
+      lastTickSec = sec;
+      play('tick', 0, sec <= 3);
+    }
+  } else lastTickSec = 0;
   ring.style.stroke = left < 8000 ? '#ff7a5c' : '';
 }
 setInterval(updateTimer, 250);
@@ -407,7 +580,7 @@ async function share() {
   const url = inviteLink();
   const text = `Ayo main poker! Kode meja: ${view.code}`;
   if (navigator.share && matchMedia('(pointer: coarse)').matches) {
-    try { await navigator.share({ title: 'Holdem Bareng', text, url }); return; } catch {}
+    try { await navigator.share({ title: 'Holdem Yuk!', text, url }); return; } catch {}
   }
   try {
     await navigator.clipboard.writeText(`${text}\n${url}`);
@@ -442,6 +615,13 @@ document.addEventListener('click', async (e) => {
       toast('Kamu keluar dari meja');
     } else if (act === 'kick') { closeSheet(); await send('kick', { targetId: b.dataset.id }); }
     else if (act === 'close-sheet') closeSheet();
+    else if (act === 'toggle-chat') {
+      chatMuted = !chatMuted;
+      save('holdem.chatMuted', chatMuted);
+      if (chatMuted) $('#bubbles').innerHTML = '';
+      closeSheet();
+      toast(chatMuted ? 'Chat dibisukan' : 'Chat ditampilkan');
+    }
   } finally {
     b.disabled = false;
     actionsKey = '';
@@ -451,8 +631,13 @@ document.addEventListener('click', async (e) => {
 
 // keyboard shortcuts on laptop: F fold, C check/call, R raise
 document.addEventListener('keydown', (e) => {
-  if (!view?.actions || e.target.matches('input, select, textarea')) return;
+  if (!view || e.target.matches('input, select, textarea')) return;
   const k = e.key.toLowerCase();
+  if (k === 't' && $('#sheet').classList.contains('hidden')) {
+    e.preventDefault();
+    return openChat();
+  }
+  if (!view.actions) return;
   if (k === 'f') document.querySelector('[data-act="fold"]')?.click();
   if (k === 'c') document.querySelector('[data-act="check"], [data-act="call"]')?.click();
   if (k === 'r') document.querySelector('[data-act="open-raise"]')?.click();
@@ -469,6 +654,7 @@ $('#btn-menu').addEventListener('click', () => {
       .join('')}</div>
     <p class="fine">Blind ${fmt(v.settings.smallBlind)}/${fmt(v.settings.bigBlind)} · Chip awal ${fmt(v.settings.startingStack)} · ${v.settings.turnSeconds} dtk/giliran</p>
     <button class="btn" data-act="share">Bagikan link undangan</button>
+    <button class="btn" data-act="toggle-chat">${chatMuted ? 'Tampilkan chat' : 'Bisukan chat'}</button>
     ${v.phase === 'playing' && !me?.away ? '<button class="btn" data-act="sitout">Duduk dulu (skip hand berikutnya)</button>' : ''}
     <button class="btn danger" data-act="leave">Keluar dari meja</button>
     <button class="btn ghost" data-act="close-sheet">Tutup</button>`;

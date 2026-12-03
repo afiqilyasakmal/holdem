@@ -87,3 +87,38 @@ export function bestHand(cards) {
   if (best.score[0] === 8 && best.score[1] === 14) name = 'Royal Flush';
   return { ...best, name };
 }
+
+const RANK_LABEL = (v) => ({ 14: 'A', 13: 'K', 12: 'Q', 11: 'J' })[v] || String(v);
+const SUIT_SYMBOL = { s: '♠', h: '♥', d: '♦', c: '♣' };
+
+/**
+ * Human description of a best hand, e.g. "Two Pair, K & 7 · kicker A".
+ * Marks when the made part comes only from the board ("di kartu meja")
+ * or when none of the player's hole cards are used ("main pakai kartu meja").
+ */
+export function describeHand(best, hole = []) {
+  const s = best.score;
+  let text;
+  let core = null; // ranks that form the combination (pairs/trips/quads)
+  let kicker = null;
+  switch (s[0]) {
+    case 0: text = `High Card, ${RANK_LABEL(s[1])}`; break;
+    case 1: text = `One Pair, ${RANK_LABEL(s[1])}`; core = [s[1]]; kicker = s[2]; break;
+    case 2: text = `Two Pair, ${RANK_LABEL(s[1])} & ${RANK_LABEL(s[2])}`; core = [s[1], s[2]]; kicker = s[3]; break;
+    case 3: text = `Three of a Kind, ${RANK_LABEL(s[1])}`; core = [s[1]]; kicker = s[2]; break;
+    case 4: text = `Straight, ${RANK_LABEL(s[1] === 5 ? 14 : s[1] - 4)}–${RANK_LABEL(s[1])}`; break;
+    case 5: text = `Flush ${SUIT_SYMBOL[best.cards[0][1]]}, high ${RANK_LABEL(s[1])}`; break;
+    case 6: text = `Full House, ${RANK_LABEL(s[1])} & ${RANK_LABEL(s[2])}`; core = [s[1], s[2]]; break;
+    case 7: text = `Four of a Kind, ${RANK_LABEL(s[1])}`; core = [s[1]]; kicker = s[2]; break;
+    default:
+      text = s[1] === 14 ? 'Royal Flush' : `Straight Flush, ${RANK_LABEL(s[1] === 5 ? 14 : s[1] - 4)}–${RANK_LABEL(s[1])}`;
+  }
+  const fromHole = (c) => hole.includes(c);
+  if (hole.length && !best.cards.some(fromHole)) return `${text} · main pakai kartu meja`;
+  if (core) {
+    const coreCards = best.cards.filter((c) => core.includes(rv(c)));
+    if (!coreCards.some(fromHole)) text += ' (di kartu meja)';
+  }
+  if (kicker != null) text += ` · kicker ${RANK_LABEL(kicker)}`;
+  return text;
+}

@@ -245,3 +245,37 @@ test('fuzz: 3000 random hands keep chips conserved and never crash', () => {
     }
   }
 });
+
+// ------------------------------------------------------------ hand descriptions
+import { describeHand } from '../src/gameplay/cards.js';
+const d = (hole, board) => {
+  const h = hole.split(' '), b = board.split(' ');
+  return describeHand(bestHand([...h, ...b]), h);
+};
+test('describeHand: details, board marker and playing the board', () => {
+  assert.equal(d('Ah 4c', 'Kd Ks 7c 7h 2d'), 'Two Pair, K & 7 (di kartu meja) · kicker A');
+  assert.equal(d('5h 4c', 'Kd Ks 7c 7h Qd'), 'Two Pair, K & 7 · main pakai kartu meja');
+  assert.equal(d('Kh 4c', 'Kd 9s 7c 7h 2d'), 'Two Pair, K & 7 · kicker 9');
+  assert.equal(d('Ah Kc', 'Ad 9s 7c 3h 2d'), 'One Pair, A · kicker K');
+  assert.equal(d('Th Jc', 'Qd Ks Ac 3h 2d'), 'Straight, 10–A');
+  assert.equal(d('Ah 2c', '3d 4s 5c 9h Kd'), 'Straight, A–5');
+  assert.equal(d('Ah 2h', '9h 4h 5h Kc Kd'), 'Flush ♥, high A');
+  assert.equal(d('9h 9c', '9d 4s 4c Kh 2d'), 'Full House, 9 & 4');
+  assert.equal(d('Ah 3c', '9d 9s 9c 9h 2d'), 'Four of a Kind, 9 (di kartu meja) · kicker A');
+  assert.equal(d('Ah Kh', 'Qh Jh Th 3c 2d'), 'Royal Flush');
+});
+
+test('event stream covers a full hand in order', () => {
+  const r = room(2);
+  startGame(r, 'p0', T0);
+  act(r, 'call');
+  act(r, 'check');
+  for (let s = 0; s < 3; s++) for (let i = 0; i < 2; i++) act(r, 'check');
+  const types = r.events.map((e) => e.type + (e.street ? ':' + e.street : '') + (e.action ? ':' + e.action : ''));
+  assert.equal(
+    types.join(' '),
+    'join join start hand act:Call act:Check collect street:flop act:Check act:Check street:turn act:Check act:Check street:river act:Check act:Check showdown win',
+  );
+  assert.deepEqual(r.events.slice(-2).map((e) => e.type), ['showdown', 'win']);
+  assert.ok(r.events.every((e, i, a) => i === 0 || e.seq > a[i - 1].seq));
+});

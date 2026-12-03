@@ -1,6 +1,7 @@
 // Request protocol → engine calls. Transport-agnostic (used by the Vercel function and the dev server).
 import { randomBytes, randomInt } from 'node:crypto';
-import { ROOM, PROTOCOL_VERSION } from '../gameplay/config.js';
+import { ROOM, PROTOCOL_VERSION, CHAT } from '../gameplay/config.js';
+import { cleanChat } from './chat.js';
 import * as E from '../gameplay/engine.js';
 import { store, storeKind, withRoom } from './store.js';
 import { viewFor } from './view.js';
@@ -90,6 +91,27 @@ export async function handle(body) {
         if (Number(body.v) === room.v && Number(body.protocol) === PROTOCOL_VERSION)
           return { ok: true, same: true, serverNow: now };
         return { ok: true, view: viewFor(room, me.id, storeKind, now) };
+      }
+
+      case 'chat': {
+        const code = normCode(body.code);
+        return await withRoom(code, (room) => {
+          const me = requireMe(room, body.token);
+          room.chatAt ||= {};
+          if (now - (room.chatAt[me.id] || 0) < CHAT.cooldownMs)
+            throw new HttpError(429, 'Pelan-pelan, tunggu 2 detik sebelum kirim lagi');
+          let msg;
+          try {
+            msg = cleanChat(body);
+          } catch (e) {
+            throw new HttpError(400, e.message);
+          }
+          room.chatAt[me.id] = now;
+          E.emit(room, 'chat', { id: me.id, ...msg });
+          room.log.push({ t: now, m: `💬 ${me.name}: ${msg.text}` });
+          if (room.log.length > 30) room.log.splice(0, room.log.length - 30);
+          return { save: true, ok: true, view: viewFor(room, me.id, storeKind, now) };
+        });
       }
 
       case 'start':

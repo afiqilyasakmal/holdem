@@ -16,14 +16,17 @@ def shot(page, name):
 
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox'])
+    browser = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox', '--autoplay-policy=no-user-gesture-required'])
     errors = []
 
     def ctx(**kw):
         c = browser.new_context(**kw)
+        # count synthesised sounds so the test can assert SFX actually fire
+        c.add_init_script("""(() => { const AC = window.AudioContext; if (!AC) return; window.__sfx = 0;
+          const o = AC.prototype.createOscillator; AC.prototype.createOscillator = function () { window.__sfx++; return o.apply(this, arguments); }; })()""")
         pg = c.new_page()
         pg.on('pageerror', lambda e: errors.append(str(e)))
-        pg.on('console', lambda m: m.type == 'error' and errors.append(m.text))
+        pg.on('console', lambda m: m.type == 'error' and 'status of 404' not in m.text and errors.append(m.text))  # 404 = optional soundboard MP3 not added yet
         return pg
 
     host = ctx(viewport={'width': 1366, 'height': 768})
@@ -119,6 +122,14 @@ with sync_playwright() as p:
     shot(phone, '12-menu-mobile')
     phone.click('[data-act=close-sheet]')
 
+    sfx = [pg.evaluate('window.__sfx || 0') for pg in (host, phone, droid)]
+    print('sound nodes created per player:', sfx)
+    assert all(n > 50 for n in sfx), sfx
+    # mute toggle persists
+    phone.click('#btn-sound')
+    assert phone.inner_text('#btn-sound') == '🔇'
+    phone.reload(); phone.wait_for_selector('#game:not(.hidden)')
+    assert phone.inner_text('#btn-sound') == '🔇'
     print('JS errors:', errors)
     assert not errors, errors
     print('E2E OK')
