@@ -6,6 +6,8 @@ import { newDeck, shuffle, bestHand, compareScores, describeHand } from './cards
 
 import { GameError, fail, emit, log } from './events.js';
 import * as Seat from './seating.js';
+import { stat, statOf } from './stats.js';
+import * as Session from './session.js';
 export { GameError, emit };
 
 // ---------------------------------------------------------------- room setup
@@ -67,6 +69,7 @@ export function addPlayer(room, { id, token, name, now }) {
     joinedAt: now,
   };
   room.players.push(p);
+  stat(room, token, p.name).buyIn += p.chips;
   if (!room.hostId) room.hostId = id;
   log(room, now, `${p.name} bergabung`);
   emit(room, 'join', { id });
@@ -89,6 +92,8 @@ export function removePlayer(room, playerId, now) {
   }
   if (h && h.ps[playerId]) h.ps[playerId].left = true;
   room.players = room.players.filter((x) => x.id !== playerId);
+  Seat.settleOne(room, p); // a pending 'fresh' takeover: the previous owner keeps the hand's result
+  stat(room, p.token, p.name).cashout += p.chips;
   log(room, now, `${p.name} keluar`);
   emit(room, 'leave', { id: playerId });
   room.requests = (room.requests || []).filter((r) => r.to !== playerId);
@@ -109,6 +114,7 @@ export function getPlayer(room, id) {
 export function startGame(room, playerId, now, rng) {
   if (room.hostId !== playerId) fail('Hanya host yang bisa memulai');
   if (room.phase === 'playing') fail('Permainan sudah berjalan');
+  if (room.phase === 'ended') fail('Permainan sudah berakhir — tekan "Main lagi"');
   for (const p of room.players) p.away = false;
   const ready = room.players.filter((p) => p.chips > 0);
   if (ready.length < GAME.minPlayers) fail(`Butuh minimal ${GAME.minPlayers} pemain dengan chip`);
@@ -124,6 +130,9 @@ export function rebuy(room, playerId, now) {
   const ps = room.hand?.ps[playerId];
   if (ps && !ps.folded && !isHandOver(room.hand)) fail('Tunggu hand ini selesai');
   p.chips = room.settings.startingStack;
+  const st = stat(room, p.token, p.name);
+  st.buyIn += p.chips;
+  st.rebuys += 1;
   log(room, now, `${p.name} rebuy ${p.chips}`);
   emit(room, 'rebuy', { id: playerId });
 }
@@ -152,6 +161,7 @@ function nextBySeat(players, fromSeat, pred) {
 }
 
 export function startHand(room, now, rng) {
+  if (room.ending) return Session.finalize(room, now);
   Seat.beforeHand(room, now);
   const eligible = seatsOrder(room).filter((p) => p.chips > 0 && !p.away);
   if (eligible.length < GAME.minPlayers) {
@@ -189,6 +199,7 @@ export function startHand(room, now, rng) {
   room.hand = h;
   room.nextHandAt = null;
   for (const p of eligible) {
+    stat(room, p.token, p.name).hands += 1;
     h.ps[p.id] = { hole: [], contrib: 0, bet: 0, folded: false, allIn: false, last: '' };
   }
   // deal two cards each, starting left of the button
@@ -317,6 +328,8 @@ export function applyAction(room, playerId, action, amount, now) {
   }
   h.need = h.need.filter((id) => id !== playerId);
   if (!h.acted.includes(playerId)) h.acted.push(playerId);
+  if (ps.last === 'All-in') stat(room, p.token, p.name).allIns += 1;
+  if (ps.last === 'Fold') stat(room, p.token, p.name).folds += 1;
   const amt = ['Call', 'Bet', 'Raise', 'All-in'].includes(ps.last) ? ` ${ps.bet}` : '';
   log(room, now, `${p.name}: ${ps.last}${amt}`);
   emit(room, 'act', { id: playerId, action: ps.last });
@@ -419,6 +432,8 @@ function finishHand(room, now, showdown) {
     for (const id of live) {
       const best = bestHand([...h.ps[id].hole, ...h.board]);
       evals[id] = { ...best, desc: describeHand(best, h.ps[id].hole) };
+      const st = statOf(room, id);
+      if (st && (!st.best || compareScores(best.score, st.best.score) > 0)) st.best = { score: best.score, desc: evals[id].desc };
     }
 
   // order for odd chips: first seat left of the button
@@ -454,6 +469,13 @@ function finishHand(room, now, showdown) {
   if (showdown) emit(room, 'showdown');
   const payouts = {};
   for (const r of results) for (const [id, amt] of Object.entries(r.payouts)) payouts[id] = (payouts[id] || 0) + amt;
+  for (const [id, amt] of Object.entries(payouts)) {
+    const st = statOf(room, id);
+    if (!st) continue;
+    st.won += 1;
+    st.biggestPot = Math.max(st.biggestPot, amt);
+    if (!showdown) st.foldWins += 1;
+  }
   emit(room, 'win', { winners: Object.keys(payouts), payouts, showdown });
   h.street = showdown ? 'showdown' : 'done';
   h.toAct = null;

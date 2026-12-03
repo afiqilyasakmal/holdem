@@ -3,6 +3,7 @@ import { PROTOCOL_VERSION } from '../gameplay/config.js';
 import { legalActions, isHandOver } from '../gameplay/engine.js';
 import { bestHand, describeHand } from '../gameplay/cards.js';
 import { activeRequests } from '../gameplay/seating.js';
+import { standings } from '../gameplay/stats.js';
 import { GAME, SPECTATORS } from '../gameplay/config.js';
 
 export function viewFor(room, meId, storeKind, now) {
@@ -75,6 +76,9 @@ export function viewFor(room, meId, storeKind, now) {
     canStart: room.phase === 'lobby' && room.hostId === meId,
     canRebuy: !!me && me.chips === 0 && !(myPs && !myPs.folded && !over),
     role: me ? 'player' : 'spectator',
+    ending: !!room.ending,
+    final: room.final || null,
+    standings: room.phase === 'ended' ? null : standings(room),
     freeSeats: GAME.maxPlayers - room.players.length,
     spectators: (room.spectators || []).map((s) => ({
       id: s.id,

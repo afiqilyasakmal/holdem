@@ -48,6 +48,7 @@ function rerenderAt(ms) {
   if (d > 0) setTimeout(() => { actionsKey = ''; render(); }, d + 30);
 }
 let swapMode = 'continue'; // spectator's choice: 'continue' (lanjutin chip) | 'fresh' (mulai dari awal)
+const nameIsMe = (v, name) => nameOf(v, v.meId) === name;
 const nameOf = (v, id) => v.players.find((p) => p.id === id)?.name || v.spectators?.find((s) => s.id === id)?.name || '?';
 
 const CHAT_PRESETS = [
@@ -192,7 +193,7 @@ async function poll() {
   try {
     const r = await api({ op: 'state', code: session.code, token: session.token, v: view?.v ?? -1 });
     if (!r.ok) {
-      if (r.status === 401 || r.status === 404) return exitToHome(r.error);
+      if (r.status === 401 || r.status === 404 || r.status === 410) return exitToHome(r.error);
     } else if (!r.same) applyView(r.view);
     else if (r.serverNow) clockOffset = r.serverNow - Date.now();
   } catch {
@@ -208,7 +209,7 @@ async function send(op, extra = {}) {
   if (!session) return;
   const r = await api({ op, code: session.code, token: session.token, ...extra });
   if (!r.ok) {
-    if (r.status === 401 || r.status === 404) return exitToHome(r.error);
+    if (r.status === 401 || r.status === 404 || r.status === 410) return exitToHome(r.error);
     toast(r.error, true);
     schedulePoll(0);
     return r;
@@ -300,6 +301,12 @@ function planEvents(v) {
       case 'swap': name = 'start'; break;
       case 'sit': name = 'join'; break;
       case 'start': name = 'start'; break;
+      case 'host':
+        if (e.id === v.meId) setTimeout(() => toast('👑 Kamu sekarang host'), 300);
+        break;
+      case 'ending': setTimeout(() => toast('🏁 Ini hand terakhir'), 200); break;
+      case 'ended': name = v.final?.standings?.[0] && nameIsMe(v, v.final.standings[0].name) ? 'win' : 'start'; break;
+      case 'restart': name = 'shuffle'; break;
       case 'chat':
         items.push({ e, at: 0, name: null });
         continue;
@@ -522,6 +529,9 @@ function render() {
         ? `Hand #${h.no} · ${streetName[h.street]} · Blind ${fmt(v.settings.smallBlind)}/${fmt(v.settings.bigBlind)}`
         : '';
 
+  if (v.ending && v.phase === 'playing') $('#hand-info').textContent = '🏁 Hand terakhir · ' + $('#hand-info').textContent;
+  if (v.phase === 'ended') $('#hand-info').textContent = '🏁 Permainan selesai';
+  renderFinal(v);
   const pill = $('#btn-specs');
   const nSpec = v.spectators?.length || 0;
   pill.classList.toggle('hidden', nSpec === 0);
@@ -726,6 +736,7 @@ function renderDock(v) {
   let msg = '';
   const btns = [];
   if (v.phase === 'lobby') msg = v.canStart ? 'Kamu host — tekan Mulai saat semua siap' : 'Menunggu host memulai…';
+  else if (v.phase === 'ended') msg = '🏁 Permainan selesai';
   else if (h && (h.street === 'showdown' || h.street === 'done')) msg = 'Hand berikutnya sebentar lagi…';
   else if (h?.toAct) {
     const t = v.players.find((p) => p.id === h.toAct);
@@ -787,6 +798,139 @@ function renderReqPrompt(v) {
   el.classList.remove('hidden');
 }
 
+// ------------------------------------------------------------------ host tools, standings, end screen
+const hostTools = (id) =>
+  `<span class="host-tools"><button class="btn ghost" data-act="make-host" data-id="${id}">👑 Jadikan host</button><button class="btn ghost" data-act="kick" data-id="${id}">Keluarkan</button></span>`;
+const signed = (n) => (n > 0 ? `+${fmt(n)}` : n < 0 ? `−${fmt(-n)}` : '±0');
+const MEDALS = ['🥇', '🥈', '🥉'];
+
+function standingRows(list, final) {
+  const last = list.length - 1;
+  return list
+    .map((x, i) => {
+      const medal = MEDALS[i] || (final && i === last && x.net < 0 && list.length > 3 ? '💸' : `${i + 1}.`);
+      return `<div class="st-row${i === 0 && x.net > 0 ? ' champ' : ''}">
+        <span class="st-rank">${medal}</span>
+        <span class="st-name">${esc(x.name)}${x.here ? '' : ' <small>(keluar)</small>'}<small>modal ${fmt(x.buyIn)}${x.rebuys ? ` · ${x.rebuys}× rebuy` : ''} · menang ${x.won}/${x.hands} hand</small></span>
+        <span class="st-net ${x.net > 0 ? 'up' : x.net < 0 ? 'down' : ''}">${signed(x.net)}</span>
+      </div>`;
+    })
+    .join('');
+}
+
+function openStandings() {
+  const v = view;
+  $('#sheet-card').innerHTML = `<h3>📊 Klasemen sementara</h3>
+    <div class="standings">${standingRows(v.standings || [], false)}</div>
+    <p class="fine">Untung/rugi = chip sekarang − total modal (chip awal + rebuy).</p>
+    <button class="btn ghost" data-act="close-sheet">Tutup</button>`;
+  $('#sheet').classList.remove('hidden');
+}
+
+function renderFinal(v) {
+  const el = $('#final');
+  if (v.phase !== 'ended' || !v.final) {
+    el.classList.add('hidden');
+    el.dataset.key = '';
+    return;
+  }
+  const isHost = v.hostId === v.meId;
+  const key = JSON.stringify([v.final.at, isHost]);
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  const f = v.final;
+  const champ = f.standings[0];
+  el.innerHTML = `<div class="final-card">
+    <div class="final-head"><span class="trophy">🏆</span><h2>Permainan selesai</h2>
+      <p>${f.hands} hand${champ && champ.net > 0 ? ` · juara <b>${esc(champ.name)}</b> ${signed(champ.net)}` : ''}</p></div>
+    <div class="standings">${standingRows(f.standings, true)}</div>
+    ${f.awards.length ? `<div class="awards">${f.awards.map((a) => `<div class="award"><span>${a.icon}</span><b>${esc(a.title)}</b><i>${esc(a.name)}</i><small>${esc(typeof a.detail === 'number' ? fmt(a.detail) : a.detail)}</small></div>`).join('')}</div>` : ''}
+    <div class="final-actions">
+      <button class="btn" data-act="share-final">📤 Bagikan ke grup</button>
+      ${isHost ? '<button class="btn primary" data-act="restart">🔄 Main lagi</button><button class="btn danger" data-act="close-table">🚪 Tutup meja</button>' : '<button class="btn ghost" data-act="leave">Keluar</button>'}
+    </div>
+    ${isHost ? '' : '<p class="fine">Menunggu host: main lagi atau tutup meja.</p>'}
+  </div>`;
+  el.classList.remove('hidden');
+  if (FX.enabled() && champ && champ.net > 0) setTimeout(() => FX.confetti({ x: innerWidth / 2, y: 120 }, 30), 200);
+}
+
+/** Draw the final standings into an image and share it (or download it). */
+async function shareFinal() {
+  const f = view?.final;
+  if (!f) return;
+  const W = 1080;
+  const rows = f.standings.length;
+  const H = 300 + rows * 110 + (f.awards.length ? 40 + Math.ceil(f.awards.length / 2) * 130 : 0);
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0, 0, 0, H);
+  grd.addColorStop(0, '#12553c');
+  grd.addColorStop(1, '#06120d');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, W, H);
+  g.textAlign = 'center';
+  g.fillStyle = '#f3d999';
+  g.font = '700 64px Georgia, serif';
+  g.fillText('🏆 Holdem Yuk!', W / 2, 110);
+  g.fillStyle = '#cfe7d8';
+  g.font = '500 34px system-ui, sans-serif';
+  const date = new Date(f.at).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  g.fillText(`Meja ${view.code} · ${f.hands} hand · ${date}`, W / 2, 170);
+  let y = 260;
+  f.standings.forEach((x, i) => {
+    g.fillStyle = i === 0 && x.net > 0 ? '#3a2d0b' : '#0c231acc';
+    g.beginPath();
+    if (g.roundRect) g.roundRect(60, y - 62, W - 120, 92, 22);
+    else g.rect(60, y - 62, W - 120, 92);
+    g.fill();
+    g.textAlign = 'left';
+    g.fillStyle = '#fbf6ea';
+    g.font = '700 42px system-ui, sans-serif';
+    g.fillText(`${MEDALS[i] || `${i + 1}.`}  ${x.name}`, 90, y);
+    g.textAlign = 'right';
+    g.fillStyle = x.net > 0 ? '#7fd1a6' : x.net < 0 ? '#ff9a85' : '#cfe7d8';
+    g.font = '800 44px system-ui, sans-serif';
+    g.fillText(signed(x.net), W - 90, y);
+    y += 110;
+  });
+  if (f.awards.length) {
+    g.textAlign = 'center';
+    g.fillStyle = '#f3d999';
+    g.font = '700 40px Georgia, serif';
+    g.fillText('Penghargaan', W / 2, y + 20);
+    y += 90;
+    f.awards.forEach((a, i) => {
+      const x = i % 2 === 0 ? W / 4 + 20 : (3 * W) / 4 - 20;
+      if (i % 2 === 0 && i) y += 130;
+      g.fillStyle = '#fbf6ea';
+      g.font = '600 32px system-ui, sans-serif';
+      g.fillText(`${a.icon} ${a.title}`, x, y);
+      g.fillStyle = '#f3d999';
+      g.font = '800 36px system-ui, sans-serif';
+      g.fillText(a.name, x, y + 46);
+    });
+  }
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  const file = new File([blob], `holdem-yuk-${view.code}.png`, { type: 'image/png' });
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Hasil Holdem Yuk!' });
+      return;
+    }
+  } catch (e) {
+    if (e?.name === 'AbortError') return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('Gambar klasemen diunduh');
+}
+
 function openSwap() {
   const v = view;
   const sp = v.spectators.find((s) => s.id === v.meId);
@@ -818,7 +962,7 @@ function openSpecs() {
   const list = v.spectators
     .slice()
     .sort((a, b) => (a.queuePos || 99) - (b.queuePos || 99))
-    .map((s) => `<div class="spec-row"><span>${esc(s.name)}${s.isHost ? ' ★' : ''}${s.id === v.meId ? ' (kamu)' : ''} <span class="tag">${s.queuePos ? `antrian #${s.queuePos}` : ''}${s.savedChips > 0 ? ` · simpanan ${fmt(s.savedChips)}` : ''}</span></span>${isHost && s.id !== v.meId ? `<button class="btn ghost" data-act="kick" data-id="${s.id}">Keluarkan</button>` : ''}</div>`)
+    .map((s) => `<div class="spec-row"><span>${esc(s.name)}${s.isHost ? ' ★' : ''}${s.id === v.meId ? ' (kamu)' : ''} <span class="tag">${s.queuePos ? `antrian #${s.queuePos}` : ''}${s.savedChips > 0 ? ` · simpanan ${fmt(s.savedChips)}` : ''}</span></span>${isHost && s.id !== v.meId ? hostTools(s.id) : ''}</div>`)
     .join('');
   $('#sheet-card').innerHTML = `<h3>👀 Penonton (${v.spectators.length})</h3>
     <div class="plist">${list || '<p class="fine">Belum ada penonton.</p>'}</div>
@@ -883,6 +1027,19 @@ document.addEventListener('click', async (e) => {
   const act = b.dataset.act;
   if (act === 'share') return share();
   if (act === 'open-specs') return openSpecs();
+  if (act === 'open-standings') return openStandings();
+  if (act === 'share-final') return shareFinal();
+  if (act === 'close-table' && !b.dataset.sure) {
+    b.dataset.sure = '1';
+    b.textContent = 'Yakin? Ketuk lagi untuk tutup';
+    setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = '🚪 Tutup meja'; } }, 3000);
+    return;
+  }
+  if (act === 'end-game' && view?.phase === 'playing' && !b.dataset.sure) {
+    b.dataset.sure = '1';
+    b.textContent = 'Yakin? Ketuk lagi (selesai setelah hand ini)';
+    return;
+  }
   if (act === 'open-raise') { raiseOpen = true; raiseValue = view.actions.minRaiseTo; actionsKey = ''; return render(); }
   if (act === 'close-raise') { raiseOpen = false; actionsKey = ''; return render(); }
   b.disabled = true;
@@ -921,6 +1078,11 @@ document.addEventListener('click', async (e) => {
     else if (act === 'req-accept') await send('respond', { reqId: Number(b.dataset.id), accept: true });
     else if (act === 'req-decline') await send('respond', { reqId: Number(b.dataset.id), accept: false });
     else if (act === 'stand') { closeSheet(); await send('stand'); }
+    else if (act === 'end-game') { closeSheet(); await send('end'); }
+    else if (act === 'cancel-end') { closeSheet(); await send('cancelEnd'); }
+    else if (act === 'restart') await send('restart');
+    else if (act === 'close-table') { const r = await send('close'); if (r?.ok) exitToHome(); toast('Meja ditutup'); }
+    else if (act === 'make-host') { closeSheet(); const r = await send('transferHost', { targetId: b.dataset.id }); if (r?.ok) toast(`👑 ${nameOf(view, b.dataset.id)} sekarang host`); }
     else if (act === 'toggle-chat') {
       chatMuted = !chatMuted;
       save('holdem.chatMuted', chatMuted);
@@ -956,7 +1118,7 @@ $('#btn-menu').addEventListener('click', () => {
   const isHost = v.hostId === v.meId;
   $('#sheet-card').innerHTML = `<h3>Meja ${esc(v.code)}</h3>
     <div class="plist">${v.players
-      .map((p) => `<div><span>${esc(p.name)}${p.isHost ? ' ★' : ''} · ${fmt(p.chips)}</span>${isHost && p.id !== v.meId ? `<button class="btn ghost" data-act="kick" data-id="${p.id}">Keluarkan</button>` : ''}</div>`)
+      .map((p) => `<div><span>${esc(p.name)}${p.isHost ? ' ★' : ''} · ${fmt(p.chips)}</span>${isHost && p.id !== v.meId ? hostTools(p.id) : ''}</div>`)
       .join('')}</div>
     <p class="fine">Blind ${fmt(v.settings.smallBlind)}/${fmt(v.settings.bigBlind)} · Chip awal ${fmt(v.settings.startingStack)} · ${v.settings.turnSeconds} dtk/giliran</p>
     <button class="btn" data-act="share">Bagikan link undangan</button>
@@ -966,6 +1128,8 @@ $('#btn-menu').addEventListener('click', () => {
     ${me && v.phase === 'playing' && !me.away ? '<button class="btn" data-act="sitout">Duduk dulu (skip hand berikutnya)</button>' : ''}
     ${me && !(me.inHand && !me.folded && v.hand && !['showdown', 'done'].includes(v.hand.street)) ? '<button class="btn" data-act="stand">👀 Jadi penonton (chip disimpan)</button>' : ''}
     ${v.spectators?.length ? `<button class="btn" data-act="open-specs">👀 Lihat penonton (${v.spectators.length})</button>` : ''}
+    ${v.standings?.length && v.phase !== 'ended' ? '<button class="btn" data-act="open-standings">📊 Klasemen sementara</button>' : ''}
+    ${isHost && v.phase !== 'ended' ? (v.ending ? '<button class="btn" data-act="cancel-end">▶️ Batal akhiri, lanjut main</button>' : '<button class="btn" data-act="end-game">🏁 Akhiri permainan</button>') : ''}
     <button class="btn danger" data-act="leave">Keluar dari meja</button>
     <button class="btn ghost" data-act="close-sheet">Tutup</button>`;
   $('#sheet').classList.remove('hidden');

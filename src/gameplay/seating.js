@@ -3,6 +3,7 @@
 // That keeps the running hand (keyed by player id) intact when someone takes over mid-hand.
 import { GAME, SPECTATORS } from './config.js';
 import { fail, emit, log } from './events.js';
+import { stat } from './stats.js';
 
 const handLive = (h) => !!h && h.street !== 'showdown' && h.street !== 'done';
 const MODES = ['continue', 'fresh'];
@@ -43,6 +44,7 @@ export function addSpectator(room, { id, token, name, now }) {
   if (nameTaken(room, name)) fail('Nama sudah dipakai di meja ini');
   const s = { id, token, name, savedChips: null, joinedAt: now };
   room.spectators.push(s);
+  stat(room, token, name);
   if (!room.hostId) room.hostId = id;
   log(room, now, `👀 ${name} menonton`);
   emit(room, 'spectate', { id });
@@ -56,6 +58,7 @@ export function removeSpectator(room, id, now) {
   room.spectators = room.spectators.filter((x) => x.id !== id);
   room.queue = room.queue.filter((x) => x !== id);
   dropRequestsOf(room, id);
+  stat(room, s.token, s.name).cashout += s.savedChips || 0;
   log(room, now, `👀 ${s.name} berhenti menonton`);
   emit(room, 'leave', { id });
   if (room.hostId === id) room.hostId = room.players[0]?.id ?? room.spectators[0]?.id ?? null;
@@ -76,6 +79,7 @@ function seatSpectator(room, s, now) {
   room.spectators = room.spectators.filter((x) => x.id !== s.id);
   room.queue = room.queue.filter((x) => x !== s.id);
   dropRequestsOf(room, s.id);
+  if (!(s.savedChips > 0)) stat(room, s.token, s.name).buyIn += room.settings.startingStack;
   room.players.push({
     id: s.id,
     token: s.token,
@@ -147,8 +151,22 @@ export function stand(room, playerId, now) {
  * mode 'fresh': newcomer starts with a fresh stack (or their own saved one); the leaver's stack is saved.
  */
 function doSwap(room, s, p, mode, now) {
+  if (p.fresh) {
+    if (handLive(room.hand) && room.hand.ps[p.id]) fail('Kursi ini baru saja diganti — tunggu hand selesai');
+    settleOne(room, p);
+  }
   const leaver = { token: p.token, name: p.name };
   const incomingSaved = s.savedChips;
+  // chip accounting: who brought / took how much
+  const stIn = stat(room, s.token, s.name);
+  const stOut = stat(room, p.token, p.name);
+  if (mode === 'continue') {
+    const ps = handLive(room.hand) ? room.hand.ps[p.id] : null;
+    const stack = p.chips + (ps ? ps.contrib : 0); // value of the seat at the start of this hand
+    stOut.cashout += stack;
+    stIn.buyIn += stack;
+    if (incomingSaved > 0) stIn.cashout += incomingSaved; // their own saved stack goes home with them
+  } else if (!(incomingSaved > 0)) stIn.buyIn += room.settings.startingStack;
   p.token = s.token;
   p.name = s.name;
   p.away = false;
@@ -158,7 +176,7 @@ function doSwap(room, s, p, mode, now) {
   s.joinedAt = now;
   if (mode === 'fresh') {
     const stack = incomingSaved > 0 ? incomingSaved : room.settings.startingStack;
-    if (handLive(room.hand) && room.hand.ps[p.id]) p.fresh = { specId: s.id, stack };
+    if (handLive(room.hand) && room.hand.ps[p.id]) p.fresh = { specId: s.id, stack, token: leaver.token, name: leaver.name };
     else {
       s.savedChips = p.chips;
       p.chips = stack;
@@ -227,16 +245,23 @@ export function takeover(room, specId, targetId, mode, now) {
   if (handLive(h) && h.toAct === p.id) h.deadline = now + room.settings.turnSeconds * 1000;
 }
 
+/** Leaver of a mid-hand 'fresh' takeover gets the seat's result; newcomer starts with their own stack. */
+export function settleOne(room, p) {
+  if (!p.fresh) return;
+  const s = getSpectator(room, p.fresh.specId);
+  if (s && s.token === p.fresh.token) s.savedChips = (s.savedChips || 0) + p.chips;
+  else stat(room, p.fresh.token, p.fresh.name).cashout += p.chips; // leaver already left / moved on
+  p.chips = p.fresh.stack;
+  delete p.fresh;
+}
+export function settleFresh(room) {
+  for (const p of room.players) settleOne(room, p);
+}
+
 /** Run before every new hand: settle 'fresh' stacks, apply accepted swaps, give busted seats to the queue. */
 export function beforeHand(room, now) {
   ensure(room);
-  for (const p of room.players) {
-    if (!p.fresh) continue;
-    const s = getSpectator(room, p.fresh.specId);
-    if (s) s.savedChips = p.chips;
-    p.chips = p.fresh.stack;
-    delete p.fresh;
-  }
+  settleFresh(room);
   for (const r of room.requests.filter((x) => x.accepted)) {
     const s = getSpectator(room, r.from);
     const p = getPlayer(room, r.to);

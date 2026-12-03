@@ -2,6 +2,7 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { ROOM, PROTOCOL_VERSION, CHAT, GAME } from '../gameplay/config.js';
 import * as Seat from '../gameplay/seating.js';
+import * as Session from '../gameplay/session.js';
 import { cleanChat } from './chat.js';
 import * as E from '../gameplay/engine.js';
 import { store, storeKind, withRoom } from './store.js';
@@ -31,6 +32,7 @@ const isPlayer = (room, id) => room.players.some((p) => p.id === id);
 
 function requireMe(room, token) {
   if (!room) throw new HttpError(404, 'Meja tidak ditemukan atau sudah kedaluwarsa');
+  if (room.closed) throw new HttpError(410, 'Meja sudah ditutup host');
   const me = byToken(room, token);
   if (!me) throw new HttpError(401, 'Kamu tidak ada di meja ini');
   return me;
@@ -71,6 +73,7 @@ export async function handle(body) {
         const code = normCode(body.code);
         return await withRoom(code, (room) => {
           if (!room) throw new HttpError(404, `Meja ${code} tidak ditemukan`);
+          if (room.closed) throw new HttpError(410, `Meja ${code} sudah ditutup`);
           // re-join with an existing token (e.g. after refresh)
           const existing = body.token && byToken(room, body.token);
           if (existing) return { ok: true, code, token: existing.token, view: viewFor(room, existing.id, storeKind, now) };
@@ -135,7 +138,12 @@ export async function handle(body) {
       case 'takeover':
       case 'queue':
       case 'sit':
-      case 'stand': {
+      case 'stand':
+      case 'end':
+      case 'cancelEnd':
+      case 'restart':
+      case 'close':
+      case 'transferHost': {
         const code = normCode(body.code);
         return await withRoom(code, (room) => {
           const me = requireMe(room, body.token);
@@ -159,6 +167,14 @@ export async function handle(body) {
           if (op === 'queue') Seat.setQueue(room, me.id, !!body.on, now);
           if (op === 'sit') Seat.sit(room, me.id, now);
           if (op === 'stand') Seat.stand(room, me.id, now);
+          if (op === 'end') Session.endGame(room, me.id, now);
+          if (op === 'cancelEnd') Session.cancelEnd(room, me.id, now);
+          if (op === 'restart') Session.restart(room, me.id, now);
+          if (op === 'transferHost') Session.transferHost(room, me.id, String(body.targetId), now);
+          if (op === 'close') {
+            Session.close(room, me.id, now);
+            return { save: true, ok: true, closed: true };
+          }
           if (op === 'leave') {
             if (isPlayer(room, me.id)) E.removePlayer(room, me.id, now);
             else Seat.removeSpectator(room, me.id, now);

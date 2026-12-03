@@ -416,3 +416,33 @@ button { font: inherit; color: inherit; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .card.arrive, .card.flip, .card.flip::before, .seat.winner .plate { animation: none !important; }
 }
+
+/* ------------------------------------------------------------ host tools, standings, end screen */
+.host-tools { display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.host-tools .btn { padding: 7px 10px; font-size: 13px; }
+.standings { display: flex; flex-direction: column; gap: 6px; }
+.st-row { display: grid; grid-template-columns: 38px 1fr auto; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 12px; background: #0c231a; }
+.st-row.champ { background: linear-gradient(90deg, #3a2d0b, #0c231a); border: 1px solid #e4b75a77; }
+.st-rank { font-size: 20px; text-align: center; font-weight: 800; }
+.st-name { font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+.st-name small { display: block; font-weight: 500; font-size: 11.5px; color: var(--muted); }
+.st-net { font-weight: 800; font-variant-numeric: tabular-nums; font-size: 16px; }
+.st-net.up { color: #7fd1a6; }
+.st-net.down { color: #ff9a85; }
+.final { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 12px; background: #000a; overflow: auto; }
+.final-card {
+  width: min(520px, 100%); max-height: 100%; overflow: auto; padding: 18px; border-radius: 20px; display: flex; flex-direction: column; gap: 12px;
+  background: linear-gradient(180deg, #123f2e, #0a1d16); border: 1px solid #e4b75a55; box-shadow: 0 30px 80px #000c; animation: bubble-in .3s ease-out both;
+}
+.final-head { text-align: center; }
+.final-head .trophy { font-size: 44px; display: block; }
+.final-head h2 { margin: 2px 0; font: 600 26px var(--display); color: var(--gold-soft); }
+.final-head p { margin: 0; color: #cfe7d8; font-size: 14px; }
+.awards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.award { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 1px; padding: 10px 6px; border-radius: 14px; background: #0c231a; border: 1px solid #ffffff14; }
+.award span { font-size: 26px; }
+.award b { font-size: 12.5px; color: var(--muted); font-weight: 700; }
+.award i { font-style: normal; font-weight: 800; color: var(--gold-soft); overflow-wrap: anywhere; }
+.award small { font-size: 11.5px; color: #cfe7d8; }
+.final-actions { display: grid; grid-template-columns: 1fr; gap: 8px; }
+@media (min-width: 520px) { .final-actions { grid-template-columns: repeat(3, 1fr); } }

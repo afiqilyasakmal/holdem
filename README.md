@@ -14,6 +14,8 @@ teman **Gabung** pakai kode itu (atau buka link undangan `https://domainmu/?room
 - **Quick chat 💬** untuk nge-bluff: 20 kalimat siap pakai (Gertak, Pura-pura lemah, Ngompor, Reaksi), 12 emoji, dan ketik bebas (maks 40 karakter). Muncul sebagai gelembung di atas kursi selama ~3 detik dan tercatat di Riwayat. Tanpa filter kata kasar (bisa dinyalakan lewat `filterProfanity` di `CHAT`, `src/gameplay/config.js`). Dibatasi 1 pesan / 2 detik. Bisa dibisukan lewat menu ⋯. Shortcut laptop: **T**.
 - **Soundboard 🔊** (tab *Suara* di panel chat): bunyi ledekan yang diputar di HP semua pemain, maksimal 6 detik, satu bunyi dalam satu waktu. Ada 6 bunyi bawaan (Wah-wah, Ba-dum-tss, Airhorn, Salah!, Krik-krik, Petok!) dan 6 slot untuk file MP3 sendiri (lihat *Menambah suara sendiri* di bawah).
 - **Animasi ✨**: kartu terbang saat dibagi, chip meluncur ke taruhan → pot → pemenang (angka chip menghitung naik), kartu meja di-flip satu per satu (saat all-in: flop → turn → river bergantian, hasil baru terlihat setelah river terbuka), kartu fold meluncur ke tengah, kursi pemenang bersinar + konfeti, banner **BIG POT!** kalau pot ≥ 50% total chip. Matikan lewat menu ⋯ (*Animasi*); otomatis mati jika HP diatur "kurangi gerakan".
+- **Akhiri permainan 🏁** (host, menu ⋯): kalau hand sedang jalan, permainan selesai setelah hand itu (perlu ketuk 2×). Semua melihat **klasemen akhir**: untung/rugi bersih (chip akhir − modal, termasuk rebuy & yang sudah keluar), 🥇🥈🥉, dan penghargaan (Pot Terbesar, Raja All-in, Raja Gertak, Raja Rebuy, Kartu Terbaik, Paling Sering Fold). **Bagikan ke grup** menyimpan klasemen sebagai gambar. Host lalu pilih **Main lagi** (chip & statistik di-reset) atau **Tutup meja** (semua kembali ke halaman depan). **📊 Klasemen sementara** bisa dilihat kapan saja di menu.
+- **Pindah host 👑**: host bisa menyerahkan peran host ke pemain atau penonton lain (menu ⋯ → *Jadikan host*).
 - **Mode penonton 👀**: orang ke-7 dst. (atau yang menekan *Nonton aja*) jadi penonton, maks 10. Penonton bisa chat & soundboard tapi **tidak melihat kartu pemain** sampai showdown.
   - **Minta gantian**: penonton memilih pemain → pemain dapat pop-up *Kasih kursi / Nanti dulu* (20 detik). Tukeran terjadi setelah hand selesai.
   - **Ambil alih**: pemain yang *Away* bisa langsung diambil alih, di tengah hand sekalipun (kartu & gilirannya ikut).
@@ -74,6 +76,8 @@ src/gameplay/config.js          Semua angka tuning (blind, timer, maks pemain, d
 src/gameplay/cards.js           Deck + evaluator 7 kartu
 src/gameplay/engine.js          Mesin Hold'em (murni, tanpa I/O, bisa dites)
 src/gameplay/seating.js         Penonton, antrian, minta gantian, ambil alih
+src/gameplay/stats.js           Statistik per orang, klasemen, penghargaan
+src/gameplay/session.js         Akhiri permainan, main lagi, tutup meja, pindah host
 src/networking/rooms.js         Protokol request → engine (create/join/state/act/…)
 src/networking/view.js          Proyeksi state per pemain (menyembunyikan kartu lawan & deck)
 src/networking/chat.js          Validasi & filter kata kasar untuk chat
